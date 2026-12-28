@@ -20,8 +20,9 @@ change. There is no triangulation yet.
   edges and shared edges. `--check` reads the tables and tests every rule of
   the format, and fails when one is broken.
 - The `MESH` driver opens a mesh directory as a vector dataset with one layer
-  per table, so Python and R get each as an Arrow stream through OGR. The
-  layers have no geometry.
+  per table, so Python and R get each as an Arrow stream through OGR.
+  `vertices` is a point layer, so QGIS can draw it; the others have no
+  geometry.
 
 ```sh
 gdal driver mesh create polygons.gpkg polygons.mesh

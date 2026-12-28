@@ -570,4 +570,57 @@ std::unique_ptr<GDALDataset> MeshDir::OpenTable(const std::string &osName) const
     return poDS;
 }
 
+std::unique_ptr<GDALDataset> MeshDir::OpenVerticesAsPoints() const
+{
+    auto poTable = OpenTable("vertices");
+    if (!poTable)
+        return nullptr;
+    const auto poDefn = poTable->GetLayer(0)->GetLayerDefn();
+    const bool bZ = poDefn->GetFieldIndex("z") >= 0;
+    const bool bM = poDefn->GetFieldIndex("m") >= 0;
+    const std::string osLayer = poTable->GetLayer(0)->GetName();
+    poTable.reset();
+
+    // An OGR VRT makes the points, and turns a spatial filter into a filter
+    // on the x and y columns.
+    auto element = [](const char *pszName, const std::string &osValue)
+    {
+        char *pszEscaped = CPLEscapeString(osValue.c_str(), -1, CPLES_XML);
+        std::string osXML = std::string("<") + pszName + ">" + pszEscaped +
+                            "</" + pszName + ">";
+        CPLFree(pszEscaped);
+        return osXML;
+    };
+    std::string osXML =
+        "<OGRVRTDataSource><OGRVRTLayer name=\"vertices\">" +
+        element("SrcDataSource", CPLFormFilenameSafe(
+                                     dir.c_str(),
+                                     tables.at("vertices").c_str(), nullptr)) +
+        element("SrcLayer", osLayer) +
+        element("GeometryType", bZ && bM ? "wkbPointZM"
+                                : bZ     ? "wkbPoint25D"
+                                : bM     ? "wkbPointM"
+                                         : "wkbPoint");
+    const std::string osCRS = manifest.GetString("crs");
+    if (!osCRS.empty())
+        osXML += element("LayerSRS", osCRS);
+    osXML += "<GeometryField encoding=\"PointFromColumns\" x=\"x\" y=\"y\"";
+    osXML += bZ ? " z=\"z\"" : "";
+    osXML += bM ? " m=\"m\"" : "";
+    osXML += "/>";
+    const auto oExtent = manifest.GetArray("extent");
+    if (oExtent.IsValid() && oExtent.Size() == 4)
+    {
+        const char *const names[] = {"ExtentXMin", "ExtentYMin", "ExtentXMax",
+                                     "ExtentYMax"};
+        for (int i = 0; i < 4; ++i)
+            osXML += element(names[i], CPLSPrintf("%.17g", oExtent[i].ToDouble()));
+    }
+    osXML += "</OGRVRTLayer></OGRVRTDataSource>";
+    const char *const apszDrivers[] = {"OGR_VRT", nullptr};
+    return std::unique_ptr<GDALDataset>(
+        GDALDataset::Open(osXML.c_str(), GDAL_OF_VECTOR | GDAL_OF_VERBOSE_ERROR,
+                          apszDrivers));
+}
+
 }  // namespace gdalmesh

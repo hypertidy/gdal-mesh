@@ -61,6 +61,10 @@ struct MeshDir
 
     bool Open(const std::string &osDir);
     std::unique_ptr<GDALDataset> OpenTable(const std::string &osName) const;
+
+    // The vertices table as a point layer in the mesh's CRS, with all its
+    // columns still there as fields.
+    std::unique_ptr<GDALDataset> OpenVerticesAsPoints() const;
 };
 
 // True if osPath is a directory whose manifest says it is a mesh.

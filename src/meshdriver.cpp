@@ -24,8 +24,9 @@ class MeshDataset final : public GDALDataset
         auto poDS = std::make_unique<MeshDataset>();
         for (const auto &kv : mesh.tables)
         {
-            auto poTable = mesh.OpenTable(kv.first);
-            if (!poTable)
+            auto poTable = kv.first == "vertices" ? mesh.OpenVerticesAsPoints()
+                                                  : mesh.OpenTable(kv.first);
+            if (!poTable || poTable->GetLayerCount() != 1)
                 return nullptr;
             poDS->m_tables.push_back(std::move(poTable));
         }

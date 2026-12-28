@@ -79,6 +79,10 @@ columns that point at it.
 | fid | int64 | the source FID |
 | others | any | the fields of the input layer |
 
+Coordinates are plain columns, not a geometry column, so any table reader can
+use them. The `MESH` driver presents `vertices` as points in the mesh's CRS. Where z or m is
+null the point has 0, as OGR points cannot leave one out; the field is null.
+
 An input field that is itself called `feature` or `fid` gets the prefix
 `src_`, and the manifest lists it in `renamed_fields`.
 
@@ -152,8 +156,6 @@ renumbered by first appearance.
 ## Open questions
 
 1. int64 references. The writer stops at 2^31 - 1 rows.
-2. Should `vertices` be a native GeoArrow point column, so that viewers draw
-   it?
-3. Tiling or sorting, so that part of a large mesh can be read alone.
-4. Where grids and discrete global grids fit, whose vertices can be computed
+2. Tiling or sorting, so that part of a large mesh can be read alone.
+3. Where grids and discrete global grids fit, whose vertices can be computed
    from a cell number.

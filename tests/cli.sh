@@ -40,6 +40,18 @@ ogrinfo -ro -al -where "role = 'point'" "$W/o.mesh" paths > "$W/point.txt"
 has "$W/point.txt" 'Feature Count: 1'
 has "$W/point.txt" 'start (Integer) = 9'
 
+# Vertices are points in the CRS of the input, x first; the rest are tables.
+ogrinfo -ro -al -so "$W/o.mesh" vertices > "$W/v.txt"
+has "$W/v.txt" 'Geometry: Point'
+has "$W/v.txt" 'WGS 84'
+has "$W/v.txt" 'Extent: (0.000000, 0.000000) - (6.000000, 3.000000)'
+has "$W/v.txt" '^x: Real'
+ogrinfo -ro -al -spat 5 -1 7 1 "$W/o.mesh" vertices > "$W/spat.txt"
+has "$W/spat.txt" 'Feature Count: 1'
+has "$W/spat.txt" 'POINT (6 0)'
+ogrinfo -ro -al -so "$W/o.mesh" segments > "$W/s.txt"
+has "$W/s.txt" 'Geometry: None'
+
 # Existing output: refused, then replaced; a directory that is not a mesh is
 # never touched.
 if gdal driver mesh create "$W/in.geojson" "$W/o.mesh" 2>/dev/null; then
@@ -80,8 +92,14 @@ has "$W/types.json" '"z_conflicts": *1'
 has "$W/types.json" '"shared_edges": *1,'
 has "$W/types.json" '"paths": *5'
 
+ogrinfo -ro -al "$W/types.mesh" vertices > "$W/zm.txt"
+has "$W/zm.txt" 'POINT ZM (0 0 1'
+has "$W/zm.txt" 'POINT ZM (20 0 .* 5)'
+grep POINT "$W/zm.txt"
+
 # No features at all.
 echo '{"type":"FeatureCollection","features":[]}' > "$W/none.geojson"
 gdal driver mesh create "$W/none.geojson" "$W/none.mesh" --table-format "$F"
 gdal driver mesh info --check "$W/none.mesh" > /dev/null
+ogrinfo -ro -al "$W/none.mesh" vertices > /dev/null
 echo "cli $F OK"
