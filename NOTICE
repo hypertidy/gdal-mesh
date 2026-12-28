@@ -1,0 +1,8 @@
+gdal-mesh
+Copyright 2026 Michael Sumner
+
+A GDAL plugin for vertex pools and meshes as tables.
+
+The table writer in src/meshio.cpp is adapted from gdal-burn
+(https://github.com/hypertidy/gdal-burn), Copyright 2026 Michael Sumner,
+Apache License 2.0.
