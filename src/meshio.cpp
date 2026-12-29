@@ -17,14 +17,60 @@ namespace gdalmesh
 namespace
 {
 
-// A numeric column pointing into a Pool: int32 ("i") or float64 ("g"),
-// where NaN is written as null.
+// A column pointing into a Pool or Mesh. NaN, and negative int32, are written
+// as null.
 struct Column
 {
+    enum Type
+    {
+        Int32,
+        Float64,
+        Bool,
+        Origin  // int8 code: a string, by OriginName()
+    };
+
     const char *name;
-    const std::vector<int32_t> *i32;
-    const std::vector<double> *f64;
+    Type type;
+    const void *data;
+
+    Column(const char *n, const std::vector<int32_t> &v)
+        : name(n), type(Int32), data(v.data())
+    {
+    }
+
+    Column(const char *n, const std::vector<double> &v)
+        : name(n), type(Float64), data(v.data())
+    {
+    }
+
+    Column(const char *n, const std::vector<int8_t> &v, Type t)
+        : name(n), type(t), data(v.data())
+    {
+    }
+
+    const char *Format() const
+    {
+        return type == Int32 ? "i" : type == Float64 ? "g" : type == Bool ? "b"
+                                                                          : "u";
+    }
+
+    bool IsNull(int64_t i) const
+    {
+        return type == Int32     ? static_cast<const int32_t *>(data)[i] < 0
+               : type == Float64 ? std::isnan(static_cast<const double *>(data)[i])
+                                 : false;
+    }
+
+    int8_t Code(int64_t i) const
+    {
+        return static_cast<const int8_t *>(data)[i];
+    }
 };
+
+const char *OriginName(int8_t code)
+{
+    return code ? "crossing" : "input";
+}
 
 std::string Extension(GDALDriver *poDriver)
 {
@@ -55,51 +101,80 @@ bool WriteColumns(OGRLayer *poLayer, const std::vector<Column> &cols,
     const size_t n = cols.size();
     for (const auto &c : cols)
     {
-        OGRFieldDefn oField(c.name, c.i32 ? OFTInteger : OFTReal);
+        OGRFieldDefn oField(c.name, c.type == Column::Float64  ? OFTReal
+                                    : c.type == Column::Origin ? OFTString
+                                                               : OFTInteger);
+        if (c.type == Column::Bool)
+            oField.SetSubType(OFSTBoolean);
         if (poLayer->CreateField(&oField) != OGRERR_NONE)
             return false;
     }
     for (int64_t start = 0; start < nRows; start += BATCH_ROWS)
     {
         const int64_t len = std::min(BATCH_ROWS, nRows - start);
+        const auto nBytes = static_cast<size_t>((len + 7) / 8);
         std::vector<ArrowSchema> schemas(n);
         std::vector<ArrowSchema *> schemaPtrs(n);
         std::vector<ArrowArray> arrays(n);
         std::vector<ArrowArray *> arrayPtrs(n);
-        std::vector<std::array<const void *, 2>> buffers(n);
-        std::vector<std::vector<uint8_t>> validity(n);
+        std::vector<std::array<const void *, 3>> buffers(n);
+        std::vector<std::vector<uint8_t>> validity(n), bits(n);
+        std::vector<std::vector<int32_t>> offsets(n);
+        std::vector<std::string> text(n);
+        auto setBit = [](std::vector<uint8_t> &v, int64_t k)
+        {
+            v[static_cast<size_t>(k / 8)] |= static_cast<uint8_t>(1 << (k % 8));
+        };
         for (size_t i = 0; i < n; ++i)
         {
+            const Column &c = cols[i];
             schemas[i] = ArrowSchema{};
-            schemas[i].format = cols[i].i32 ? "i" : "g";
-            schemas[i].name = cols[i].name;
+            schemas[i].format = c.Format();
+            schemas[i].name = c.name;
             schemas[i].flags = ARROW_FLAG_NULLABLE;
             schemas[i].release = ReleaseSchema;
             schemaPtrs[i] = &schemas[i];
 
             arrays[i] = ArrowArray{};
-            const void *values;
-            if (cols[i].i32)
-                values = cols[i].i32->data() + start;
-            else
+            arrays[i].n_buffers = 2;
+            buffers[i] = {nullptr, nullptr, nullptr};
+            if (c.type == Column::Bool)
             {
-                const double *v = cols[i].f64->data() + start;
-                values = v;
-                auto &bits = validity[i];
-                bits.assign(static_cast<size_t>((len + 7) / 8), 0);
+                bits[i].assign(nBytes, 0);
+                for (int64_t k = 0; k < len; ++k)
+                    if (c.Code(start + k))
+                        setBit(bits[i], k);
+                buffers[i][1] = bits[i].data();
+            }
+            else if (c.type == Column::Origin)
+            {
+                offsets[i].push_back(0);
                 for (int64_t k = 0; k < len; ++k)
                 {
-                    if (std::isnan(v[k]))
+                    text[i] += OriginName(c.Code(start + k));
+                    offsets[i].push_back(static_cast<int32_t>(text[i].size()));
+                }
+                buffers[i][1] = offsets[i].data();
+                buffers[i][2] = text[i].data();
+                arrays[i].n_buffers = 3;
+            }
+            else
+            {
+                const size_t size = c.type == Column::Int32 ? 4 : 8;
+                buffers[i][1] = static_cast<const GByte *>(c.data) +
+                                static_cast<size_t>(start) * size;
+                validity[i].assign(nBytes, 0);
+                for (int64_t k = 0; k < len; ++k)
+                {
+                    if (c.IsNull(start + k))
                         ++arrays[i].null_count;
                     else
-                        bits[static_cast<size_t>(k / 8)] |=
-                            static_cast<uint8_t>(1 << (k % 8));
+                        setBit(validity[i], k);
                 }
+                if (arrays[i].null_count)
+                    buffers[i][0] = validity[i].data();
             }
-            buffers[i] = {arrays[i].null_count ? validity[i].data() : nullptr,
-                          values};
             arrays[i].length = len;
-            arrays[i].n_buffers = 2;
             arrays[i].buffers = buffers[i].data();
             arrays[i].release = ReleaseArray;
             arrayPtrs[i] = &arrays[i];
@@ -124,7 +199,7 @@ bool WriteColumns(OGRLayer *poLayer, const std::vector<Column> &cols,
     return true;
 }
 
-// Writes float64 columns as CSV with 17 significant digits. OGR's CSV driver
+// Writes vertices as CSV, coordinates with 17 significant digits. OGR's CSV driver
 // writes 15, which can make two vertices one.
 bool WriteExactCSV(const std::string &osPath, const std::vector<Column> &cols,
                    size_t nRows)
@@ -140,7 +215,8 @@ bool WriteExactCSV(const std::string &osPath, const std::vector<Column> &cols,
     for (const auto &c : cols)
     {
         osHeader += (osHeader.empty() ? "" : ",") + std::string(c.name);
-        osTypes += osTypes.empty() ? "Real" : ",Real";
+        osTypes += osTypes.empty() ? "" : ",";
+        osTypes += c.type == Column::Float64 ? "Real" : "String";
     }
     osOut = osHeader + "\n";
     osTypes += "\n";
@@ -150,10 +226,13 @@ bool WriteExactCSV(const std::string &osPath, const std::vector<Column> &cols,
         for (size_t k = 0; k < cols.size(); ++k)
         {
             char szValue[32] = "";
-            const double v = (*cols[k].f64)[i];
-            if (!std::isnan(v))
-                CPLsnprintf(szValue, sizeof szValue, "%.17g", v);
+            const auto row = static_cast<int64_t>(i);
             osOut += k ? "," : "";
+            if (cols[k].type == Column::Origin)
+                osOut += OriginName(cols[k].Code(row));
+            else if (!cols[k].IsNull(row))
+                CPLsnprintf(szValue, sizeof szValue, "%.17g",
+                            static_cast<const double *>(cols[k].data)[i]);
             osOut += szValue;
         }
         osOut += '\n';
@@ -199,6 +278,20 @@ const char *RoleName(Role role)
 /************************************************************************/
 /*                              MeshWriter                              */
 /************************************************************************/
+
+MeshWriter::~MeshWriter()
+{
+    if (!m_open)
+        return;
+    m_features.reset();
+    CPLErrorStateBackuper oBackuper(CPLQuietErrorHandler);
+    VSIStatBufL sStat;
+    for (const auto &osPath : m_written)
+        if (VSIStatL(osPath.c_str(), &sStat) == 0)
+            CPL_IGNORE_RET_VAL(VSIUnlink(osPath.c_str()));
+    // Fails when anything else is in there, as it should.
+    CPL_IGNORE_RET_VAL(VSIRmdir(m_dir.c_str()));
+}
 
 std::string MeshWriter::Path(const std::string &osFile) const
 {
@@ -261,6 +354,7 @@ bool MeshWriter::Open(const std::string &osDir, const std::string &osFormat,
                 return false;
             }
         }
+        m_open = true;
         return true;
     }
     if (VSIMkdirRecursive(osDir.c_str(), 0755) != 0)
@@ -269,6 +363,7 @@ bool MeshWriter::Open(const std::string &osDir, const std::string &osFormat,
                  osDir.c_str());
         return false;
     }
+    m_open = true;
     return true;
 }
 
@@ -276,6 +371,8 @@ std::unique_ptr<GDALDataset> MeshWriter::Create(const char *pszName,
                                                 OGRLayer *&poLayer)
 {
     const std::string osPath = Path(std::string(pszName) + "." + m_ext);
+    m_written.push_back(osPath);
+    m_written.push_back(osPath + "t");  // CSV types
     std::unique_ptr<GDALDataset> poDS(
         m_driver->Create(osPath.c_str(), 0, 0, 0, GDT_Unknown, nullptr));
     if (!poDS)
@@ -295,60 +392,107 @@ bool MeshWriter::Close(std::unique_ptr<GDALDataset> poDS, const char *pszName)
     return true;
 }
 
-bool MeshWriter::StartFeatures(const OGRFeatureDefn *poSrcDefn)
+bool MeshWriter::StartFeatures(const std::vector<OGRLayer *> &layers)
 {
     m_features = Create("features", m_featureLayer);
     if (!m_features)
         return false;
-    OGRFieldDefn oFeature("feature", OFTInteger);
-    OGRFieldDefn oFID("fid", OFTInteger64);
-    if (m_featureLayer->CreateField(&oFeature) != OGRERR_NONE ||
-        m_featureLayer->CreateField(&oFID) != OGRERR_NONE)
-        return false;
-    // Column names are compared without case, as many readers do.
-    std::set<CPLString> oUsed{"feature", "fid"};
-    for (int i = 0; i < poSrcDefn->GetFieldCount(); ++i)
-        oUsed.insert(
-            CPLString(poSrcDefn->GetFieldDefn(i)->GetNameRef()).tolower());
-    for (int i = 0; i < poSrcDefn->GetFieldCount(); ++i)
+
+    // Field names are compared without case, as many readers do.
+    const std::set<CPLString> oReserved{"feature", "layer", "fid"};
+    std::set<CPLString> oTaken(oReserved);
+    for (const auto *poLayer : layers)
+        for (const auto *poField : poLayer->GetLayerDefn()->GetFields())
+            oTaken.insert(CPLString(poField->GetNameRef()).tolower());
+
+    std::vector<OGRFieldDefn> fields;
+    for (const auto &[pszName, eType] :
+         std::vector<std::pair<const char *, OGRFieldType>>{
+             {"feature", OFTInteger}, {"layer", OFTInteger}, {"fid", OFTInteger64}})
+        fields.emplace_back(pszName, eType);
+    std::map<CPLString, int> oColumn;  // source name -> column
+    for (const auto *poLayer : layers)
     {
-        OGRFieldDefn oField(poSrcDefn->GetFieldDefn(i));
-        const std::string osName = oField.GetNameRef();
-        if (EQUAL(osName.c_str(), "feature") || EQUAL(osName.c_str(), "fid"))
+        m_layers.push_back(poLayer->GetName());
+        m_fieldMap.emplace_back();
+        for (const auto *poField : poLayer->GetLayerDefn()->GetFields())
         {
-            std::string osNew = "src_" + osName;
-            while (!oUsed.insert(CPLString(osNew).tolower()).second)
-                osNew = "src_" + osNew;
-            oField.SetName(osNew.c_str());
-            m_renamed[osName] = osNew;
+            const std::string osName = poField->GetNameRef();
+            const CPLString osKey = CPLString(osName).tolower();
+            const auto it = oColumn.find(osKey);
+            if (it != oColumn.end())
+            {
+                m_fieldMap.back().push_back(it->second);
+                auto &oField = fields[static_cast<size_t>(it->second)];
+                const auto a = oField.GetType(), b = poField->GetType();
+                auto isInt = [](OGRFieldType t)
+                { return t == OFTInteger || t == OFTInteger64; };
+                if (a == b)
+                {
+                    if (oField.GetSubType() != poField->GetSubType())
+                        oField.SetSubType(OFSTNone);
+                }
+                else
+                {
+                    oField.SetSubType(OFSTNone);
+                    oField.SetType(isInt(a) && isInt(b) ? OFTInteger64
+                                   : (isInt(a) || a == OFTReal) &&
+                                           (isInt(b) || b == OFTReal)
+                                       ? OFTReal
+                                       : OFTString);
+                }
+                oField.SetWidth(0);
+                oField.SetPrecision(0);
+                continue;
+            }
+            OGRFieldDefn oField(poField);
+            // Rules of the source table need not hold here.
+            oField.SetNullable(true);
+            oField.SetUnique(false);
+            oField.SetDefault(nullptr);
+            oField.SetDomainName("");
+            if (oReserved.count(osKey))
+            {
+                std::string osNew = "src_" + osName;
+                while (!oTaken.insert(CPLString(osNew).tolower()).second)
+                    osNew = "src_" + osNew;
+                oField.SetName(osNew.c_str());
+                m_renamed[osName] = osNew;
+            }
+            oColumn[osKey] = static_cast<int>(fields.size());
+            m_fieldMap.back().push_back(static_cast<int>(fields.size()));
+            fields.push_back(oField);
         }
+    }
+    for (const auto &oField : fields)
         if (m_featureLayer->CreateField(&oField) != OGRERR_NONE)
             return false;
-    }
     if (m_featureLayer->GetLayerDefn()->GetFieldCount() !=
-        poSrcDefn->GetFieldCount() + 2)
+        static_cast<int>(fields.size()))
     {
         CPLError(CE_Failure, CPLE_AppDefined,
-                 "%s cannot hold all the fields of the input layer",
+                 "%s cannot hold all the fields of the input",
                  m_driver->GetDescription());
         return false;
     }
     return true;
 }
 
-bool MeshWriter::AddFeature(int32_t feature, const OGRFeature *poSrc)
+bool MeshWriter::AddFeature(int32_t feature, int32_t layer,
+                            const OGRFeature *poSrc)
 {
     OGRFeature oFeature(m_featureLayer->GetLayerDefn());
+    oFeature.SetFieldsFrom(poSrc, m_fieldMap[static_cast<size_t>(layer)].data());
     oFeature.SetField(0, feature);
-    oFeature.SetField(1, static_cast<GIntBig>(poSrc->GetFID()));
-    for (int i = 0; i < poSrc->GetFieldCount(); ++i)
-        oFeature.SetField(i + 2, poSrc->GetRawFieldRef(i));
+    oFeature.SetField(1, layer);
+    oFeature.SetField(2, static_cast<GIntBig>(poSrc->GetFID()));
     ++m_nFeatures;
     return m_featureLayer->CreateFeature(&oFeature) == OGRERR_NONE;
 }
 
-bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
-                        const std::string &osLayer)
+bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
+                        const std::string &osRule,
+                        const OGRSpatialReference *poSRS)
 {
     if (!Close(std::move(m_features), "features"))
         return false;
@@ -362,32 +506,77 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
                WriteColumns(poLayer, cols, static_cast<int64_t>(nRows)) &&
                Close(std::move(poDS), pszName);
     };
-    std::vector<Column> vcols{{"x", nullptr, &p.x}, {"y", nullptr, &p.y}};
-    if (!p.z.empty())
-        vcols.push_back({"z", nullptr, &p.z});
-    if (!p.m.empty())
-        vcols.push_back({"m", nullptr, &p.m});
+    // Input vertices, then crossings, which have no z or m.
+    const size_t nInput = p.x.size();
+    const size_t nVertices = nInput + (poMesh ? poMesh->cross_x.size() : 0);
+    std::vector<double> x(p.x), y(p.y), z(p.z), m(p.m);
+    std::vector<int8_t> origin;
+    if (poMesh)
+    {
+        x.insert(x.end(), poMesh->cross_x.begin(), poMesh->cross_x.end());
+        y.insert(y.end(), poMesh->cross_y.begin(), poMesh->cross_y.end());
+        origin.assign(nInput, 0);
+        origin.resize(nVertices, 1);
+    }
+    std::vector<Column> vcols{{"x", x}, {"y", y}};
+    for (auto *pCol : {&z, &m})
+    {
+        if (!pCol->empty())
+        {
+            pCol->resize(nVertices, std::numeric_limits<double>::quiet_NaN());
+            vcols.push_back({pCol == &z ? "z" : "m", *pCol});
+        }
+    }
+    if (poMesh)
+        vcols.push_back({"origin", origin, Column::Origin});
     if (EQUAL(m_driver->GetDescription(), "CSV"))
     {
-        if (!WriteExactCSV(Path("vertices.csv"), vcols, p.x.size()))
+        m_written.push_back(Path("vertices.csv"));
+        m_written.push_back(Path("vertices.csvt"));
+        if (!WriteExactCSV(Path("vertices.csv"), vcols, nVertices))
             return false;
         m_tables["vertices"] = "vertices.csv";
     }
-    else if (!numeric("vertices", vcols, p.x.size()))
+    else if (!numeric("vertices", vcols, nVertices))
         return false;
     if (
         !numeric("segments",
-                 {{"s0", &p.s0, nullptr},
-                  {"s1", &p.s1, nullptr},
-                  {"path", &p.seg_path, nullptr},
-                  {"edge", &p.seg_edge, nullptr}},
+                 {{"s0", p.s0},
+                  {"s1", p.s1},
+                  {"path", p.seg_path},
+                  {"edge", p.seg_edge}},
                  p.s0.size()) ||
         !numeric("edges",
-                 {{"e0", &p.e0, nullptr},
-                  {"e1", &p.e1, nullptr},
-                  {"count", &p.count, nullptr}},
+                 {{"e0", p.e0}, {"e1", p.e1}, {"count", p.count}},
                  p.e0.size()))
         return false;
+
+    if (poMesh)
+    {
+        std::vector<int32_t> v[3], c[2];
+        for (size_t i = 0; i < poMesh->tri.size(); ++i)
+            v[i % 3].push_back(poMesh->tri[i]);
+        for (size_t i = 0; i < poMesh->constraint.size(); ++i)
+            c[i % 2].push_back(poMesh->constraint[i]);
+        if (!numeric("triangles",
+                     {{"v0", v[0]},
+                      {"v1", v[1]},
+                      {"v2", v[2]},
+                      {"set_id", poMesh->tri_set}},
+                     poMesh->Triangles()) ||
+            !numeric("constraints", {{"v0", c[0]}, {"v1", c[1]}},
+                     poMesh->Constraints()) ||
+            !numeric("edge_sources",
+                     {{"edge", poMesh->src_edge},
+                      {"segment", poMesh->src_segment},
+                      {"forward", poMesh->src_forward, Column::Bool}},
+                     poMesh->src_edge.size()) ||
+            !numeric("set_features",
+                     {{"set_id", poMesh->set_id},
+                      {"feature", poMesh->set_feature}},
+                     poMesh->set_id.size()))
+            return false;
+    }
 
     // Paths have a string column, so they go feature by feature.
     {
@@ -423,13 +612,18 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
     CPLJSONDocument oDoc;
     auto oRoot = oDoc.GetRoot();
     oRoot.Add("mesh_format", FORMAT_VERSION);
-    oRoot.Add("form", "pool");
+    oRoot.Add("form", poMesh ? "triangles" : "pool");
     oRoot.Add("engine", "gdal-mesh");
-    oRoot.Add("vertex_identity", "exact_float");
+    oRoot.Add("vertex_identity", poMesh ? "noded" : "exact_float");
+    if (poMesh)
+        oRoot.Add("fill_rule", osRule);
     oRoot.Add("index_base", 0);
     oRoot.Add("index_type", "int32");
     oRoot.Add("table_format", m_driver->GetDescription());
-    oRoot.Add("source_layer", osLayer);
+    CPLJSONArray oLayers;
+    for (const auto &osLayer : m_layers)
+        oLayers.Add(osLayer);
+    oRoot.Add("layers", oLayers);
     if (poSRS)
     {
         const char *const apszOptions[] = {"FORMAT=WKT2_2019", nullptr};
@@ -449,7 +643,7 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
     CPLJSONObject oCounts;
     auto count = [&oCounts](const char *pszName, int64_t n)
     { oCounts.Add(pszName, static_cast<GInt64>(n)); };
-    count("vertices", static_cast<int64_t>(p.x.size()));
+    count("vertices", static_cast<int64_t>(nVertices));
     count("segments", static_cast<int64_t>(p.s0.size()));
     count("edges", static_cast<int64_t>(p.e0.size()));
     count("shared_edges",
@@ -462,12 +656,24 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
         count("z_conflicts", p.z_conflicts);
     if (!p.m.empty())
         count("m_conflicts", p.m_conflicts);
+    if (poMesh)
+    {
+        count("crossings", static_cast<int64_t>(poMesh->cross_x.size()));
+        count("triangles", static_cast<int64_t>(poMesh->Triangles()));
+        count("uncovered_triangles",
+              std::count(poMesh->tri_set.begin(), poMesh->tri_set.end(), -1));
+        count("constraints", static_cast<int64_t>(poMesh->Constraints()));
+        count("edge_sources", static_cast<int64_t>(poMesh->src_edge.size()));
+        count("sets", poMesh->n_sets);
+        count("max_cover", poMesh->max_cover);
+        count("inconsistent_edges", poMesh->inconsistent_edges);
+    }
     oRoot.Add("counts", oCounts);
     CPLJSONObject oTables, oRefs;
     for (const auto &kv : m_tables)
         oTables.Add(kv.first, kv.second);
     oRoot.Add("tables", oTables);
-    for (const auto &r : std::vector<std::array<const char *, 3>>{
+    std::vector<std::array<const char *, 3>> refs{
              {"segments", "s0", "vertices"},
              {"segments", "s1", "vertices"},
              {"segments", "path", "paths"},
@@ -475,7 +681,17 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
              {"edges", "e0", "vertices"},
              {"edges", "e1", "vertices"},
              {"paths", "feature", "features"},
-             {"paths", "start", "vertices"}})
+             {"paths", "start", "vertices"}};
+    if (poMesh)
+        refs.insert(refs.end(), {{"triangles", "v0", "vertices"},
+                                 {"triangles", "v1", "vertices"},
+                                 {"triangles", "v2", "vertices"},
+                                 {"constraints", "v0", "vertices"},
+                                 {"constraints", "v1", "vertices"},
+                                 {"edge_sources", "edge", "constraints"},
+                                 {"edge_sources", "segment", "segments"},
+                                 {"set_features", "feature", "features"}});
+    for (const auto &r : refs)
     {
         auto oTable = oRefs.GetObj(r[0]);
         if (!oTable.IsValid())
@@ -494,7 +710,11 @@ bool MeshWriter::Finish(const Pool &p, const OGRSpatialReference *poSRS,
         oRoot.Add("renamed_fields", oRenamed);
     }
     // Written last: a directory without a manifest is not a mesh.
-    return oDoc.Save(Path(MANIFEST_NAME));
+    m_written.push_back(Path(MANIFEST_NAME));
+    if (!oDoc.Save(Path(MANIFEST_NAME)))
+        return false;
+    m_open = false;
+    return true;
 }
 
 /************************************************************************/

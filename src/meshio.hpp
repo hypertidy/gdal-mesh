@@ -6,8 +6,10 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "pool.hpp"
+#include "triangulate.hpp"
 
 #include "cpl_json.h"
 #include "gdal_priv.h"
@@ -24,18 +26,28 @@ constexpr const char *MANIFEST_NAME = "manifest.json";
 class MeshWriter
 {
   public:
+    MeshWriter() = default;
+    MeshWriter(const MeshWriter &) = delete;
+    MeshWriter &operator=(const MeshWriter &) = delete;
+
+    // Unless Finish() succeeded, removes the files written, and the directory
+    // if that leaves it empty.
+    ~MeshWriter();
+
     // osFormat: an OGR driver name, or empty for Parquet, else CSV. An
     // existing directory is an error, unless bOverwrite and it is a mesh.
     bool Open(const std::string &osDir, const std::string &osFormat,
               bool bOverwrite);
 
-    // The features table is written as the layer is read. It has columns
-    // feature and fid, then the source fields.
-    bool StartFeatures(const OGRFeatureDefn *poSrcDefn);
-    bool AddFeature(int32_t feature, const OGRFeature *poSrc);
+    // The features table is written as the layers are read. It has columns
+    // feature, layer and fid, then the fields of all layers. Fields with the
+    // same name become one, of a type that holds both.
+    bool StartFeatures(const std::vector<OGRLayer *> &layers);
+    bool AddFeature(int32_t feature, int32_t layer, const OGRFeature *poSrc);
 
-    bool Finish(const Pool &pool, const OGRSpatialReference *poSRS,
-                const std::string &osLayer);
+    // Writes the pool, with poMesh the triangles form, and the manifest.
+    bool Finish(const Pool &pool, const Mesh *poMesh,
+                const std::string &osRule, const OGRSpatialReference *poSRS);
 
   private:
     std::string Path(const std::string &osFile) const;
@@ -49,6 +61,10 @@ class MeshWriter
     std::map<std::string, std::string> m_renamed;  // source field -> column
     std::unique_ptr<GDALDataset> m_features;
     OGRLayer *m_featureLayer = nullptr;
+    std::vector<std::string> m_written;  // removed on failure
+    bool m_open = false;
+    std::vector<std::string> m_layers;
+    std::vector<std::vector<int>> m_fieldMap;  // per layer: field -> column
     int64_t m_nFeatures = 0;
 };
 

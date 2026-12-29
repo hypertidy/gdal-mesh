@@ -1,5 +1,5 @@
 // The worker without GDAL.
-#include "pool.hpp"
+#include "triangulate.hpp"
 
 #include <cstdio>
 
@@ -16,8 +16,108 @@ static int failures = 0;
         }                                                                      \
     } while (0)
 
+// Adds a square from (x, y) with side s, counter-clockwise unless cw.
+static void Square(PoolBuilder &b, int32_t feature, int32_t part, Role role,
+                   double x, double y, double s, bool cw = false)
+{
+    double px[] = {x, x + s, x + s, x, x}, py[] = {y, y, y + s, y + s, y};
+    if (cw)
+    {
+        std::swap(px[1], px[3]);
+        std::swap(py[1], py[3]);
+    }
+    b.AddPath(feature, part, role == Role::Hole, role, px, py, nullptr, nullptr,
+              5);
+}
+
+// Area covered by each number of features, from 0, by the mesh's labels.
+static std::vector<double> CoverArea(const Pool &p, const Mesh &m)
+{
+    std::vector<double> x(p.x), y(p.y), out(4, 0);
+    x.insert(x.end(), m.cross_x.begin(), m.cross_x.end());
+    y.insert(y.end(), m.cross_y.begin(), m.cross_y.end());
+    for (size_t t = 0; t < m.Triangles(); ++t)
+    {
+        const auto a = size_t(m.tri[3 * t]), b = size_t(m.tri[3 * t + 1]),
+                   c = size_t(m.tri[3 * t + 2]);
+        const auto n = std::count(m.set_id.begin(), m.set_id.end(), m.tri_set[t]);
+        out[size_t(n)] += ((x[b] - x[a]) * (y[c] - y[a]) -
+                           (x[c] - x[a]) * (y[b] - y[a])) / 2;
+    }
+    return out;
+}
+
+static bool Is(const std::vector<double> &a, double a0, double a1, double a2)
+{
+    return std::fabs(a[0] - a0) < 1e-12 && std::fabs(a[1] - a1) < 1e-12 &&
+           std::fabs(a[2] - a2) < 1e-12;
+}
+
 int main()
 {
+    {
+        // Overlapping squares, either way round: 1 x 1 is covered twice.
+        for (bool cw : {false, true})
+        {
+            PoolBuilder b;
+            Square(b, 0, 0, Role::Shell, 0, 0, 2);
+            Square(b, 1, 0, Role::Shell, 1, 1, 2, cw);
+            const Mesh m = Triangulate(b.Get(), FillRule::NonZero);
+            CHECK(m.cross_x.size() == 2);
+            CHECK(m.inconsistent_edges == 0);
+            CHECK(m.n_sets == 3 && m.max_cover == 2);
+            CHECK(Is(CoverArea(b.Get(), m), 0, 6, 1));
+        }
+    }
+    {
+        // One feature with a part given twice: covered, or cancelled.
+        PoolBuilder b;
+        Square(b, 0, 0, Role::Shell, 0, 0, 2);
+        Square(b, 0, 1, Role::Shell, 0, 0, 2);
+        Square(b, 0, 2, Role::Shell, 5, 0, 1);
+        const Pool &p = b.Get();
+        CHECK(Is(CoverArea(p, Triangulate(p, FillRule::NonZero)), 0, 5, 0));
+        CHECK(Is(CoverArea(p, Triangulate(p, FillRule::Positive)), 0, 5, 0));
+        CHECK(Is(CoverArea(p, Triangulate(p, FillRule::EvenOdd)), 4, 1, 0));
+    }
+    {
+        // A hole is a gap whichever way it runs, and a hole outside its shell
+        // is covered unless the winding must be positive.
+        for (bool cw : {false, true})
+        {
+            PoolBuilder b;
+            Square(b, 0, 0, Role::Shell, 0, 0, 3);
+            Square(b, 0, 0, Role::Hole, 1, 1, 1, cw);
+            Square(b, 0, 0, Role::Hole, 9, 9, 1, cw);
+            const Pool &p = b.Get();
+            CHECK(Is(CoverArea(p, Triangulate(p, FillRule::NonZero)), 1, 9, 0));
+            CHECK(Is(CoverArea(p, Triangulate(p, FillRule::Positive)), 2, 8, 0));
+        }
+    }
+    {
+        // A small square on part of a long side. The side is three
+        // constraints, and the middle one has a source from each.
+        PoolBuilder b;
+        Square(b, 0, 0, Role::Shell, 0, 0, 3);
+        Square(b, 1, 0, Role::Shell, 1, -1, 1);
+        const Mesh m = Triangulate(b.Get(), FillRule::NonZero);
+        CHECK(m.cross_x.empty());
+        CHECK(m.Constraints() == 9);
+        CHECK(m.src_edge.size() == 10);
+        CHECK(m.inconsistent_edges == 0);
+        CHECK(Is(CoverArea(b.Get(), m), 0, 10, 0));
+    }
+    {
+        // Lines cut triangles and cover nothing; no polygons, no triangles.
+        PoolBuilder b;
+        const double x[] = {-1, 3}, y[] = {1, 1};
+        b.AddPath(0, 0, 0, Role::Line, x, y, nullptr, nullptr, 2);
+        CHECK(Triangulate(b.Get(), FillRule::NonZero).tri.empty());
+        Square(b, 1, 0, Role::Shell, 0, 0, 2);
+        const Mesh m = Triangulate(b.Get(), FillRule::NonZero);
+        CHECK(m.cross_x.size() == 2 && m.n_sets == 1);
+        CHECK(Is(CoverArea(b.Get(), m), 0, 4, 0));
+    }
     {
         // Two squares sharing a side, then a lone point on a corner.
         PoolBuilder b;

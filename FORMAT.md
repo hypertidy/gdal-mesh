@@ -12,6 +12,8 @@ example.mesh/
   manifest.json
   vertices.parquet  segments.parquet  edges.parquet
   paths.parquet     features.parquet
+  triangles.parquet     constraints.parquet     (form triangles only)
+  edge_sources.parquet  set_features.parquet
 ```
 
 Tables are Parquet by default. Arrow IPC and CSV are also allowed; CSV
@@ -20,14 +22,13 @@ the same doubles.
 
 ## Forms
 
-`form` in the manifest says what the directory holds. Version 0.1 defines one:
+`form` in the manifest says what the directory holds:
 
 - `pool`: vertices, and the paths of the input as segments between them.
   Nothing is triangulated, moved or intersected.
-
-`triangles` is planned: a pool plus `triangles`, `constraints`,
-`edge_sources` and `set_features`, as in the mesh spec. Readers refuse a form
-they do not know, unless they only need the tables it shares with one they do.
+- `triangles`: the same pool, and a constrained Delaunay triangulation of the
+  area its segments enclose. The pool's tables are as they would be without it,
+  apart from an extra column, and rows for crossings, in `vertices`.
 
 ## References
 
@@ -44,6 +45,7 @@ columns that point at it.
 |---|---|---|
 | x, y | float64 | |
 | z, m | float64, optional | present when any input coordinate has one; null where none does |
+| origin | string | form `triangles` only: `input` or `crossing` |
 
 `segments`: one row per input segment, in path order
 
@@ -76,15 +78,62 @@ columns that point at it.
 | column | type | |
 |---|---|---|
 | feature | int32 | row number |
+| layer | int32 | position in the manifest's `layers`, from 0 |
 | fid | int64 | the source FID |
-| others | any | the fields of the input layer |
+| others | any | the fields of the input layers |
 
 Coordinates are plain columns, not a geometry column, so any table reader can
-use them. The `MESH` driver presents `vertices` as points in the mesh's CRS. Where z or m is
-null the point has 0, as OGR points cannot leave one out; the field is null.
+use them. The `MESH` driver presents `vertices` as points in the mesh's CRS.
+Where z or m is null the point has 0; the field is null.
 
-An input field that is itself called `feature` or `fid` gets the prefix
-`src_`, and the manifest lists it in `renamed_fields`.
+Fields with the same name in several layers, ignoring case, become one column:
+int64 or float64 if that holds them all, else string. An input field that is
+itself called `feature`, `layer` or `fid` gets the prefix `src_`, and the
+manifest lists it in `renamed_fields`.
+
+## Tables of the triangles form
+
+In `vertices` the crossings come after all the input vertices, which keep
+their row numbers.
+
+`triangles`: one row per triangle, counter-clockwise
+
+| column | type | |
+|---|---|---|
+| v0, v1, v2 | int32 | vertices |
+| set_id | int32 | the set of features covering it; null where none does |
+
+`set_features`: one row per set and feature in it, by set, then feature
+
+| column | type | |
+|---|---|---|
+| set_id | int32 | from 0, by first appearance in `triangles` |
+| feature | int32 | |
+
+`constraints`: one row per triangle edge that lies on an input segment
+
+| column | type | |
+|---|---|---|
+| v0, v1 | int32 | vertices, `v0 < v1`; rows are sorted |
+
+`edge_sources`: one row per constraint and input segment on it, by constraint,
+then segment
+
+| column | type | |
+|---|---|---|
+| edge | int32 | row of `constraints` (not of `edges`) |
+| segment | int32 | |
+| forward | bool | the segment runs from the constraint's v0 to its v1 |
+
+A side belongs to at most two triangles. Triangles outside everything are left
+out; gaps that the input encloses are kept, with a null `set_id`.
+
+A feature covers a triangle when its winding number there is not 0
+(`fill_rule: "nonzero"`), odd (`"evenodd"`) or above 0 (`"positive"`). Shells
+count as counter-clockwise and holes as clockwise, whatever way the input ran.
+Lines cover nothing. This is Annex A of the mesh spec, and `inconsistent_edges`
+in the manifest is its self-check: anything but 0 means that some sets may be
+wrong.
 
 ## Rules
 
@@ -93,7 +142,9 @@ An input field that is itself called `feature` or `fid` gets the prefix
   snapped. z and m take no part: a vertex keeps the first value seen, and the
   manifest counts the coordinates that had another (`z_conflicts`,
   `m_conflicts`).
-- **Crossings are not vertices.** Paths that cross without a common vertex
+  In the triangles form the identity is `"noded"`: crossings are vertices too,
+  rounded to doubles, and one may have the same coordinates as another vertex.
+- **Crossings are not vertices** in the pool form. Paths that cross without a common vertex
   stay unconnected, and so does a vertex lying on another path's segment.
 - **Rings** lose their closing coordinate and gain a closing segment. The
   first ring of a polygon is its shell, whatever its orientation.
@@ -117,7 +168,7 @@ An input field that is itself called `feature` or `fid` gets the prefix
   "index_base": 0,
   "index_type": "int32",
   "table_format": "Parquet",
-  "source_layer": "inlandwaters",
+  "layers": ["inlandwaters"],
   "crs": "<WKT2, or null>",
   "extent": [0, 0, 6, 3],
   "counts": { "vertices": 12, "shared_edges": 1, "...": 0 },
@@ -138,6 +189,10 @@ geometry, and drops a layer's metadata when it writes one.
 | here | mesh spec | why |
 |---|---|---|
 | `paths.start` | none | a point has no segments, so nothing else leads to its vertex |
+| no `triangles.depth` | required | `set_id` says what is inside |
+| no `constraints.segment`, `count` | optional | they follow from `edge_sources` |
+| `features.layer` | none | several inputs |
+| null z at crossings | interpolated | the two segments may not agree |
 | `m` | an ordinary attribute | OGR geometries carry it |
 | `part`, `ring` numbering | not stated | |
 | `meshspec:*` keys | table metadata | in the manifest, see above |

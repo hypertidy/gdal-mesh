@@ -97,9 +97,61 @@ has "$W/zm.txt" 'POINT ZM (0 0 1'
 has "$W/zm.txt" 'POINT ZM (20 0 .* 5)'
 grep POINT "$W/zm.txt"
 
+# Triangles from two layers. "size" is a number in one and text in the other.
+sq() { echo "\"POLYGON (($1 $2,$(($1+$3)) $2,$(($1+$3)) $(($2+$3)),$1 $(($2+$3)),$1 $2))\""; }
+printf 'WKT,size,layer\n%s,1,p\n%s,2,q\n' "$(sq 0 0 4)" "$(sq 4 0 4)" > "$W/one.csv"
+printf 'WKT,size\n%s,big\n%s,small\n' "$(sq 2 2 4)" "$(sq 20 20 1)" > "$W/two.csv"
+printf '"WKT","Integer","String"' > "$W/one.csvt"
+T="gdal driver mesh create -q --triangulate --table-format $F"
+$T "$W/one.csv" "$W/two.csv" "$W/tri.mesh"
+gdal driver mesh info --check "$W/tri.mesh" > "$W/tri.json"
+for want in '"form": *"triangles"' '"noded"' '"features": *4' '"sets": *6' \
+    '"max_cover": *2' '"inconsistent_edges": *0' '"uncovered_triangles": *0' \
+    '"layer": *"src_layer"' '"ok": *true'; do has "$W/tri.json" "$want"; done
+ogrinfo -ro -al "$W/tri.mesh" features > "$W/tf.txt"
+has "$W/tf.txt" 'size (String) = 2'
+has "$W/tf.txt" 'size (String) = small'
+has "$W/tf.txt" 'layer (Integer) = 1'
+has "$W/tf.txt" 'src_layer (String) = q'
+# The same layer cannot be given twice.
+if $T "$W/one.csv" "$W/x.mesh" -l one -l one 2>/dev/null; then fail "one layer twice"; fi
+# A crossing that cannot be placed in doubles is an error, not a bad mesh: a
+# corner of the first square is almost on a side of the second.
+cat > "$W/near.csv" <<'C'
+WKT
+"POLYGON ((500050 5200050,500060 5200050,500060 5200060,500050 5200060,500050 5200050))"
+"POLYGON ((500049.49747468304 5200049.497474683,500056.5685424949 5200056.568542495,500049.49747468304 5200063.639610306,500042.4264068712 5200056.568542495,500049.49747468304 5200049.497474683))"
+C
+if $T "$W/near.csv" "$W/near.mesh" 2> "$W/near.err"; then
+    fail "the near-coincident case now works: update the test and README"
+fi
+has "$W/near.err" 'nearly coincide'
+[ ! -e "$W/near.mesh" ] || fail "a failed triangulation left files"
+# Different CRS, and only lines: refused, and nothing is left behind.
+if $T "$W/one.csv" "$W/in.geojson" "$W/x.mesh" 2>/dev/null; then fail "mixed CRS"; fi
+printf 'WKT\n"LINESTRING (0 0,1 1)"\n' > "$W/line.csv"
+if $T "$W/line.csv" "$W/x.mesh" 2>"$W/line.err"; then fail "meshed a line"; fi
+has "$W/line.err" 'needs polygons'
+[ ! -e "$W/x.mesh" ] || fail "a failed create left $W/x.mesh"
+if gdal driver mesh create "$W/one.csv" "$W/x.mesh" --rule evenodd 2>/dev/null; then
+    fail "--rule without --triangulate"
+fi
+if [ "$F" = CSV ]; then
+    # A wrong covering set is caught.
+    cp -r "$W/tri.mesh" "$W/bad2.mesh"
+    sed '2s/,0$/,1/' "$W/tri.mesh/triangles.csv" > "$W/bad2.mesh/triangles.csv"
+    cmp -s "$W/tri.mesh/triangles.csv" "$W/bad2.mesh/triangles.csv" && fail "sed did nothing"
+    if gdal driver mesh info --check "$W/bad2.mesh" 2>"$W/bad2.err" >/dev/null; then
+        fail "--check passed a wrong covering set"
+    fi
+    has "$W/bad2.err" 'covering sets are not'
+fi
+
 # No features at all.
 echo '{"type":"FeatureCollection","features":[]}' > "$W/none.geojson"
 gdal driver mesh create "$W/none.geojson" "$W/none.mesh" --table-format "$F"
 gdal driver mesh info --check "$W/none.mesh" > /dev/null
 ogrinfo -ro -al "$W/none.mesh" vertices > /dev/null
+$T "$W/none.geojson" "$W/none2.mesh"
+gdal driver mesh info --check "$W/none2.mesh" > /dev/null
 echo "cli $F OK"

@@ -6,3 +6,7 @@ A GDAL plugin for vertex pools and meshes as tables.
 The table writer in src/meshio.cpp is adapted from gdal-burn
 (https://github.com/hypertidy/gdal-burn), Copyright 2026 Michael Sumner,
 Apache License 2.0.
+
+third_party/ holds the CDT library (Mozilla Public License 2.0, with
+predicates.h under BSD 3-clause) and polymer's overlay.hpp (MIT). See
+third_party/README.md.

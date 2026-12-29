@@ -14,10 +14,12 @@ add_library(gdal_MESH MODULE
   src/meshalg_info.cpp)
 set_target_properties(gdal_MESH PROPERTIES PREFIX "")
 target_link_libraries(gdal_MESH PRIVATE GDAL::GDAL)
+target_include_directories(gdal_MESH SYSTEM PRIVATE third_party)
 
 # The worker on its own, without GDAL.
 add_executable(test_pool tests/test_pool.cpp)
 target_include_directories(test_pool PRIVATE src)
+target_include_directories(test_pool SYSTEM PRIVATE third_party)
 
 foreach(t gdal_MESH test_pool)
   target_compile_options(${t} PRIVATE
