@@ -106,6 +106,12 @@ class MeshInfoAlgorithm final : public GDALAlgorithm
     }
 
   private:
+    static bool IsOn(const Grid &grid, double v)
+    {
+        return std::fabs(v) <= std::fabs(grid.Value(1)) * Grid::LIMIT &&
+               grid.Round(v) == v;
+    }
+
     static bool Check(const MeshDir &mesh, std::set<std::string> &problems)
     {
         std::vector<std::vector<double>> v;
@@ -127,15 +133,20 @@ class MeshInfoAlgorithm final : public GDALAlgorithm
         const size_t nv = v[0].size(), ns = s[0].size(), ne = e[0].size(),
                      np = p[0].size(), nf = f[0].size();
 
-        // Crossings are rounded, so only input vertices must be distinct.
+        // Crossings are rounded, so only input vertices must be distinct. On a
+        // grid all are, and all lie on it.
         const auto oCounts = mesh.manifest.GetObj("counts");
         const bool bTriangles =
             mesh.manifest.GetString("form") == "triangles";
         const auto nCross = static_cast<size_t>(
             std::max<GInt64>(0, oCounts.GetLong("crossings", 0)));
+        const Grid grid(mesh.manifest.GetDouble("snap", 0));
         PairIndex vertexIndex, edgeIndex;
-        for (size_t i = 0; i + nCross < nv; ++i)
+        for (size_t i = 0; i + (grid.IsSet() ? 0 : nCross) < nv; ++i)
         {
+            if (grid.IsSet())
+                rule(IsOn(grid, v[0][i]) && IsOn(grid, v[1][i]),
+                     "a vertex is not on the snapping grid");
             bool isNew = false;
             vertexIndex.Add(DoubleBits(v[0][i]), DoubleBits(v[1][i]), isNew);
             rule(isNew, "two vertices have the same x and y");

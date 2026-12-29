@@ -491,7 +491,7 @@ bool MeshWriter::AddFeature(int32_t feature, int32_t layer,
 }
 
 bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
-                        const std::string &osRule,
+                        const std::string &osRule, double dfSnap,
                         const OGRSpatialReference *poSRS)
 {
     if (!Close(std::move(m_features), "features"))
@@ -617,6 +617,8 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     oRoot.Add("vertex_identity", poMesh ? "noded" : "exact_float");
     if (poMesh)
         oRoot.Add("fill_rule", osRule);
+    if (dfSnap > 0)
+        oRoot.Add("snap", dfSnap);
     oRoot.Add("index_base", 0);
     oRoot.Add("index_type", "int32");
     oRoot.Add("table_format", m_driver->GetDescription());

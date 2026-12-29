@@ -142,6 +142,11 @@ class MeshCreateAlgorithm final : public GDALAlgorithm
                &m_rule)
             .SetChoices("nonzero", "evenodd", "positive")
             .SetDefault(m_rule);
+        AddArg("snap", 0,
+               "Round vertices, and crossings when triangulating, to a grid "
+               "with this step, in the units of the CRS",
+               &m_snap)
+            .SetMinValueExcluded(0);
         AddArg("table-format", 0,
                "OGR driver for the tables (default: Parquet, else CSV)",
                &m_tableFormat)
@@ -162,6 +167,7 @@ class MeshCreateAlgorithm final : public GDALAlgorithm
     std::vector<std::string> m_layer{};
     bool m_triangulate = false;
     std::string m_rule = "nonzero";
+    double m_snap = 0;
     std::string m_where{};
     std::string m_tableFormat{};
     bool m_overwrite = false;
@@ -240,7 +246,8 @@ bool MeshCreateAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
     if (pfnProgress)
         for (auto *poLayer : layers)
             dfTotal += static_cast<double>(poLayer->GetFeatureCount());
-    PoolBuilder builder;
+    const Grid grid(m_snap);
+    PoolBuilder builder(grid);
     GeometryReader reader(builder);
     int32_t feature = 0;
     for (size_t i = 0; i < layers.size(); ++i)
@@ -296,7 +303,8 @@ bool MeshCreateAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
         {
             mesh = Triangulate(pool, m_rule == "evenodd"    ? FillRule::EvenOdd
                                      : m_rule == "positive" ? FillRule::Positive
-                                                            : FillRule::NonZero);
+                                                            : FillRule::NonZero,
+                               grid);
         }
         catch (const std::exception &e)
         {
@@ -307,7 +315,8 @@ bool MeshCreateAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
             ReportError(CE_Failure, CPLE_AppDefined, "Triangulation failed: %s%s",
                         osWhat.substr(0, osWhat.find('\n')).c_str(),
                         bCrossing ? ". Edges that nearly coincide, or a vertex "
-                                    "very close to an edge, can cause this"
+                                    "very close to an edge, can cause this. "
+                                    "Rounding to a grid with --snap avoids it"
                                   : "");
             return false;
         }
@@ -317,9 +326,24 @@ bool MeshCreateAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
                                      "inconsistent: some triangles may have "
                                      "the wrong features",
                         static_cast<GIntBig>(mesh.inconsistent_edges));
+        if (grid.IsSet())
+        {
+            std::vector<bool> lost(static_cast<size_t>(feature), false);
+            for (size_t i = 0; i < pool.path_role.size(); ++i)
+                if (pool.path_role[i] == Role::Shell)
+                    lost[static_cast<size_t>(pool.path_feature[i])] = true;
+            for (int32_t f : mesh.set_feature)
+                lost[static_cast<size_t>(f)] = false;
+            const auto nLost = std::count(lost.begin(), lost.end(), true);
+            if (nLost)
+                ReportError(CE_Warning, CPLE_AppDefined,
+                            CPL_FRMT_GIB " polygon features cover no triangle "
+                                         "on a grid of step %g",
+                            static_cast<GIntBig>(nLost), m_snap);
+        }
     }
     return progress(0.8) &&
-           writer.Finish(pool, m_triangulate ? &mesh : nullptr, m_rule,
+           writer.Finish(pool, m_triangulate ? &mesh : nullptr, m_rule, m_snap,
                          layers[0]->GetSpatialRef()) &&
            progress(1.0);
 }

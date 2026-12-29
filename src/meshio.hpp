@@ -46,8 +46,10 @@ class MeshWriter
     bool AddFeature(int32_t feature, int32_t layer, const OGRFeature *poSrc);
 
     // Writes the pool, with poMesh the triangles form, and the manifest.
+    // dfSnap is the grid step, or 0.
     bool Finish(const Pool &pool, const Mesh *poMesh,
-                const std::string &osRule, const OGRSpatialReference *poSRS);
+                const std::string &osRule, double dfSnap,
+                const OGRSpatialReference *poSRS);
 
   private:
     std::string Path(const std::string &osFile) const;

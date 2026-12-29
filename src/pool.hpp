@@ -3,7 +3,8 @@
 //
 // Two coordinates are the same vertex when x and y are equal as doubles
 // (-0 equals 0). z and m are carried, never used for identity: the first
-// value seen is kept, and later different values are counted.
+// value seen is kept, and later different values are counted. With a Grid, x
+// and y are first rounded to it.
 #ifndef GDAL_MESH_POOL_HPP
 #define GDAL_MESH_POOL_HPP
 
@@ -104,6 +105,52 @@ inline uint64_t DoubleBits(double v)
     return u;
 }
 
+// Square cells whose centres are the multiples of step.
+class Grid
+{
+  public:
+    // Largest index. It leaves room for exact arithmetic in snap.hpp, and
+    // makes a cell at least 4096 times the spacing of doubles there.
+    static constexpr double LIMIT = 1099511627776.0;  // 2^40
+
+    explicit Grid(double step = 0) : m_step(step)
+    {
+        // 1/1000 is not a double: dividing by 1000 gives 0.123, multiplying
+        // by 0.001 often a neighbour of it.
+        const double inverse = std::round(1 / step);
+        if (step > 0 && step < 1 && std::fabs(inverse * step - 1) < 1e-15)
+            m_inverse = inverse;
+    }
+
+    bool IsSet() const
+    {
+        return m_step > 0;
+    }
+
+    int64_t Index(double v) const
+    {
+        const double i = std::floor((m_inverse ? v * m_inverse : v / m_step) + 0.5);
+        if (!(std::fabs(i) <= LIMIT))
+            throw std::invalid_argument(
+                "the snap distance is too small for coordinates this large");
+        return static_cast<int64_t>(i);
+    }
+
+    double Value(int64_t i) const
+    {
+        const auto v = static_cast<double>(i);
+        return m_inverse ? v / m_inverse : v * m_step;
+    }
+
+    double Round(double v) const
+    {
+        return Value(Index(v));
+    }
+
+  private:
+    double m_step, m_inverse = 0;
+};
+
 // The pool form. All references are 0-based row positions.
 struct Pool
 {
@@ -125,6 +172,10 @@ struct Pool
 class PoolBuilder
 {
   public:
+    explicit PoolBuilder(const Grid &grid = Grid()) : m_grid(grid)
+    {
+    }
+
     // One path of n coordinates. For rings a closing coordinate equal to the
     // first is dropped, and the closing segment is always added. z and m may
     // be null. Throws std::invalid_argument for a non-finite x or y.
@@ -194,6 +245,11 @@ class PoolBuilder
     {
         if (!std::isfinite(x) || !std::isfinite(y))
             throw std::invalid_argument("non-finite coordinate");
+        if (m_grid.IsSet())
+        {
+            x = m_grid.Round(x);
+            y = m_grid.Round(y);
+        }
         bool isNew = false;
         const int32_t v = m_vertices.Add(DoubleBits(x), DoubleBits(y), isNew);
         if (isNew)
@@ -232,6 +288,7 @@ class PoolBuilder
         m_pool.seg_edge.push_back(e);
     }
 
+    Grid m_grid;
     Pool m_pool;
     PairIndex m_vertices, m_edges;
 };

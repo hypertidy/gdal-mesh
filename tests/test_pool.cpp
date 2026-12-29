@@ -2,6 +2,7 @@
 #include "triangulate.hpp"
 
 #include <cstdio>
+#include <random>
 
 using namespace gdalmesh;
 
@@ -53,8 +54,128 @@ static bool Is(const std::vector<double> &a, double a0, double a1, double a2)
            std::fabs(a[2] - a2) < 1e-12;
 }
 
+// Random triangles on a grid, snapped: what snap.hpp promises, checked for
+// every pair of pieces, and every vertex against every piece.
+static void SnapRandom(std::mt19937_64 &random, int64_t size)
+{
+    using snap::Cross;
+    using snap::Sign;
+    PoolBuilder b(Grid(1));
+    auto coordinate = [&] {
+        return double(int64_t(random() % uint64_t(2 * size + 1)) - size);
+    };
+    for (int f = 0; f < 15; ++f)
+    {
+        double x[4], y[4];
+        for (int i = 0; i < 3; ++i)
+        {
+            x[i] = coordinate();
+            y[i] = coordinate();
+        }
+        if (f % 3 == 0)  // long, thin, and close to the others like it
+        {
+            x[0] = double(-size);
+            x[1] = double(size);
+            y[0] = y[1] = f / 3;
+        }
+        x[3] = x[0];
+        y[3] = y[0];
+        b.AddPath(f, 0, 0, Role::Shell, x, y, nullptr, nullptr, 4);
+    }
+    const Pool &p = b.Get();
+    const Mesh m = Triangulate(p, FillRule::NonZero, Grid(1));
+    std::vector<snap::Point> v;
+    for (size_t i = 0; i < p.x.size(); ++i)
+        v.push_back({int64_t(p.x[i]), int64_t(p.y[i])});
+    for (size_t i = 0; i < m.cross_x.size(); ++i)
+        v.push_back({int64_t(m.cross_x[i]), int64_t(m.cross_y[i])});
+    int64_t close = 0, crossing = 0, turned = 0;
+    for (size_t i = 0; i < m.Constraints(); ++i)
+    {
+        const auto a = v[size_t(m.constraint[2 * i])],
+                   c = v[size_t(m.constraint[2 * i + 1])];
+        const double dx = double(c.x - a.x), dy = double(c.y - a.y);
+        for (const auto &q : v)
+        {
+            const double t = double(q.x - a.x) * dx + double(q.y - a.y) * dy;
+            close += t > 0 && t < dx * dx + dy * dy &&
+                     std::fabs(double(Cross(a, c, q))) <
+                         0.499999 * std::hypot(dx, dy);
+        }
+        for (size_t j = 0; j < i; ++j)
+        {
+            const auto r = v[size_t(m.constraint[2 * j])],
+                       s = v[size_t(m.constraint[2 * j + 1])];
+            crossing += Sign(Cross(a, c, r)) * Sign(Cross(a, c, s)) < 0 &&
+                        Sign(Cross(r, s, a)) * Sign(Cross(r, s, c)) < 0;
+        }
+    }
+    for (size_t t = 0; t < m.Triangles(); ++t)
+        turned += Cross(v[size_t(m.tri[3 * t])], v[size_t(m.tri[3 * t + 1])],
+                        v[size_t(m.tri[3 * t + 2])]) <= 0;
+    CHECK(close == 0);
+    CHECK(crossing == 0);
+    CHECK(turned == 0);
+    CHECK(m.inconsistent_edges == 0);
+}
+
 int main()
 {
+    {
+        std::mt19937_64 random(1);
+        for (int i = 0; i < 40; ++i)
+            for (int64_t size : {5, 40, 1000000})
+                SnapRandom(random, size);
+        SnapRandom(random, int64_t(Grid::LIMIT));
+    }
+    {
+        // A cell has its lower and left sides, not the others.
+        using snap::EntersCell;
+        CHECK(EntersCell({0, 0}, {2, 1}, {1, 1}));  // through (1, 0.5)
+        CHECK(EntersCell({0, 0}, {2, 1}, {1, 0}));
+        CHECK(EntersCell({0, 0}, {2, 2}, {1, 1}));
+        CHECK(!EntersCell({0, 0}, {2, 2}, {1, 0}));  // upper left corner
+        CHECK(!EntersCell({0, 0}, {2, 2}, {0, 1}));  // lower right corner
+        CHECK(EntersCell({0, 0}, {2, -2}, {1, 0}));  // lower left corner
+        CHECK(!EntersCell({0, 0}, {-2, 2}, {-1, 0}));  // upper right corner
+        CHECK(!EntersCell({0, 0}, {2, 0}, {3, 0}));
+        const auto half = snap::Crossing({0, 0}, {1, 1}, {0, 1}, {1, 0});
+        CHECK(half.x == 1 && half.y == 1);
+    }
+    {
+        // Decimal steps give the nearest double, below zero too, and rounding
+        // again changes nothing.
+        CHECK(Grid(0.001).Round(0.12349) == 0.123);
+        CHECK(Grid(0.001).Round(-5200000.0011) == -5200000.001);
+        for (double step : {0.001, 0.1, 0.3, 1.0 / 3, 0.7, 2.5, 1e-5})
+            for (int i = -5000; i < 5000; ++i)
+            {
+                const Grid g(step);
+                const double v = g.Round(i * 1037.123456789);
+                if (g.Round(v) != v || std::fabs(v - i * 1037.123456789) > step)
+                    CHECK(!"rounding");
+            }
+        bool thrown = false;
+        try
+        {
+            Grid(1e-9).Index(5.2e6);
+        }
+        catch (const std::invalid_argument &)
+        {
+            thrown = true;
+        }
+        CHECK(thrown);
+    }
+    {
+        // A polygon that collapses to a line, or a point, covers nothing.
+        PoolBuilder b(Grid(1));
+        const double x[] = {0, 5, 5, 0}, y[] = {0, 0, 0.1, 0};
+        b.AddPath(0, 0, 0, Role::Shell, x, y, nullptr, nullptr, 4);
+        Square(b, 1, 0, Role::Shell, 9.1, 9.1, 0.1);
+        const Mesh m = Triangulate(b.Get(), FillRule::NonZero, Grid(1));
+        CHECK(m.tri.empty() && m.n_sets == 0);
+        CHECK(m.Constraints() == 1 && m.src_edge.size() == b.Get().s0.size());
+    }
     {
         // Overlapping squares, either way round: 1 x 1 is covered twice.
         for (bool cw : {false, true})

@@ -127,6 +127,34 @@ if $T "$W/near.csv" "$W/near.mesh" 2> "$W/near.err"; then
 fi
 has "$W/near.err" 'nearly coincide'
 [ ! -e "$W/near.mesh" ] || fail "a failed triangulation left files"
+has "$W/near.err" 'with --snap'
+# On a grid it works. A step finer than doubles allow is refused.
+$T "$W/near.csv" "$W/snap.mesh" --snap 0.001
+gdal driver mesh info --check "$W/snap.mesh" > "$W/snap.json"
+for want in '"snap": *0.001' '"sets": *3' '"max_cover": *2' '"ok": *true'; do
+    has "$W/snap.json" "$want"; done
+ogrinfo -ro -al "$W/snap.mesh" vertices > "$W/snapv.txt"
+has "$W/snapv.txt" 'x (Real) = 500049.497$'
+if $T "$W/near.csv" "$W/x.mesh" --snap 1e-9 2> "$W/fine.err"; then fail "too fine"; fi
+has "$W/fine.err" 'too small'
+if $T "$W/near.csv" "$W/x.mesh" --snap 0 2>/dev/null; then fail "--snap 0"; fi
+# Polygons smaller than the grid vanish, with a warning.
+$T "$W/near.csv" "$W/coarse.mesh" --snap 1000 2> "$W/coarse.err"
+has "$W/coarse.err" '2 polygon features cover no triangle'
+gdal driver mesh info --check "$W/coarse.mesh" > /dev/null
+# The pool form can be snapped too: the squares now share a side.
+printf 'WKT\n%s\n"POLYGON ((4.01 0,8 0,8 4,3.99 4,4.01 0))"\n' "$(sq 0 0 4)" > "$W/gap.csv"
+gdal driver mesh create -q "$W/gap.csv" "$W/gap.mesh" --table-format "$F" --snap 0.1
+gdal driver mesh info --check "$W/gap.mesh" > "$W/gap.json"
+has "$W/gap.json" '"shared_edges": *1,'
+if [ "$F" = CSV ]; then
+    cp -r "$W/gap.mesh" "$W/off.mesh"
+    sed '2s/^[^,]*/0.05/' "$W/gap.mesh/vertices.csv" > "$W/off.mesh/vertices.csv"
+    if gdal driver mesh info --check "$W/off.mesh" 2> "$W/off.err" >/dev/null; then
+        fail "--check passed a vertex off the grid"
+    fi
+    has "$W/off.err" 'not on the snapping grid'
+fi
 # Different CRS, and only lines: refused, and nothing is left behind.
 if $T "$W/one.csv" "$W/in.geojson" "$W/x.mesh" 2>/dev/null; then fail "mixed CRS"; fi
 printf 'WKT\n"LINESTRING (0 0,1 1)"\n' > "$W/line.csv"

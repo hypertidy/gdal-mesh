@@ -25,7 +25,7 @@ the same doubles.
 `form` in the manifest says what the directory holds:
 
 - `pool`: vertices, and the paths of the input as segments between them.
-  Nothing is triangulated, moved or intersected.
+  Nothing is triangulated or intersected, or moved unless `snap` is given.
 - `triangles`: the same pool, and a constrained Delaunay triangulation of the
   area its segments enclose. The pool's tables are as they would be without it,
   apart from an extra column, and rows for crossings, in `vertices`.
@@ -94,7 +94,8 @@ manifest lists it in `renamed_fields`.
 ## Tables of the triangles form
 
 In `vertices` the crossings come after all the input vertices, which keep
-their row numbers.
+their row numbers. With `snap`, a crossing that lands on a vertex is not
+repeated.
 
 `triangles`: one row per triangle, counter-clockwise
 
@@ -139,11 +140,16 @@ wrong.
 
 - **Vertex identity** (`vertex_identity: "exact_float"`): two coordinates are
   one vertex when x and y are equal as doubles; -0 equals 0. Nothing is
-  snapped. z and m take no part: a vertex keeps the first value seen, and the
+  snapped unless the manifest has `snap`. z and m take no part: a vertex keeps the first value seen, and the
   manifest counts the coordinates that had another (`z_conflicts`,
   `m_conflicts`).
   In the triangles form the identity is `"noded"`: crossings are vertices too,
   rounded to doubles, and one may have the same coordinates as another vertex.
+- **Snapping** (`snap`, a number, only when used): all x and y, crossings
+  included, are the doubles nearest to multiples of this step, and the source
+  coordinates are not kept. In the triangles form no two vertices are then the
+  same, and a segment may bend: its constraints run through vertices that were
+  near it, joined end to end from `s0` to `s1`.
 - **Crossings are not vertices** in the pool form. Paths that cross without a common vertex
   stay unconnected, and so does a vertex lying on another path's segment.
 - **Rings** lose their closing coordinate and gain a closing segment. The

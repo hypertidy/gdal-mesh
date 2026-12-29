@@ -11,6 +11,7 @@
 #include "CDT/CDT.h"
 #include "polymer/overlay.hpp"
 #include "pool.hpp"
+#include "snap.hpp"
 
 namespace gdalmesh
 {
@@ -103,13 +104,92 @@ inline void LabelTriangles(const Pool &pool, FillRule rule, Mesh &mesh)
     }
 }
 
+// An input edge on a constraint, from vertex v0 to v1, v0 < v1.
+struct Piece
+{
+    int32_t v0, v1;
+    size_t edge;
+    bool same;  // the input edge runs from v0 to v1
+};
+
+// Fills the constraints and edge_sources of mesh from pieces.
+inline void SetConstraints(const Pool &pool, std::vector<Piece> &pieces,
+                           Mesh &mesh)
+{
+    // The input segments on each input edge, as offsets and rows.
+    std::vector<size_t> first(pool.e0.size() + 1, 0);
+    for (int32_t e : pool.seg_edge)
+        ++first[static_cast<size_t>(e) + 1];
+    std::partial_sum(first.begin(), first.end(), first.begin());
+    std::vector<int32_t> rows(pool.seg_edge.size());
+    {
+        auto next = first;
+        for (size_t i = 0; i < pool.seg_edge.size(); ++i)
+            rows[next[static_cast<size_t>(pool.seg_edge[i])]++] =
+                static_cast<int32_t>(i);
+    }
+    std::sort(pieces.begin(), pieces.end(),
+              [](const Piece &a, const Piece &b)
+              { return a.v0 != b.v0 ? a.v0 < b.v0 : a.v1 < b.v1; });
+    std::vector<std::pair<int32_t, int8_t>> sources;
+    for (size_t i = 0; i < pieces.size();)
+    {
+        const Piece at = pieces[i];
+        const auto row = static_cast<int32_t>(mesh.Constraints());
+        mesh.constraint.push_back(at.v0);
+        mesh.constraint.push_back(at.v1);
+        sources.clear();
+        for (; i < pieces.size() && pieces[i].v0 == at.v0 &&
+               pieces[i].v1 == at.v1;
+             ++i)
+        {
+            const size_t e = pieces[i].edge;
+            for (size_t k = first[e]; k < first[e + 1]; ++k)
+            {
+                const bool along =
+                    pool.s0[static_cast<size_t>(rows[k])] == pool.e0[e];
+                sources.emplace_back(rows[k], pieces[i].same == along);
+            }
+        }
+        std::sort(sources.begin(), sources.end());
+        for (const auto &s : sources)
+        {
+            mesh.src_edge.push_back(row);
+            mesh.src_segment.push_back(s.first);
+            mesh.src_forward.push_back(s.second);
+        }
+    }
+}
+
+// Runs CDT, and copies its triangles to mesh.
+inline void RunCDT(CDT::Triangulation<double> &cdt,
+                   const std::vector<CDT::V2d<double>> &vertices,
+                   const std::vector<CDT::Edge> &edges, Mesh &mesh)
+{
+    cdt.insertVertices(vertices);
+    cdt.insertEdges(edges);
+    cdt.eraseOuterTriangles();
+    if (cdt.vertices.size() < vertices.size() ||
+        cdt.vertices.size() >
+            static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
+        cdt.triangles.size() >
+            static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+        throw std::runtime_error("the triangulation has an unexpected size");
+    // CDT keeps triangles counter-clockwise by exact predicates. Testing the
+    // sign of a computed area here could only get thin ones wrong.
+    mesh.tri.reserve(3 * cdt.triangles.size());
+    for (const auto &t : cdt.triangles)
+        for (int k = 0; k < 3; ++k)
+            mesh.tri.push_back(static_cast<int32_t>(t.vertices[k]));
+}
+
 // Triangulates the area enclosed by the pool's segments. Crossings become
 // vertices, rounded to doubles. Throws std::exception.
 inline Mesh Triangulate(const Pool &pool, FillRule rule)
 {
     Mesh mesh;
     const size_t nv = pool.x.size(), ne = pool.e0.size();
-    if (ne < 3)
+    if (ne == 0)
         return mesh;
 
     std::vector<CDT::V2d<double>> vertices;
@@ -124,67 +204,35 @@ inline Mesh Triangulate(const Pool &pool, FillRule rule)
     CDT::Triangulation<double> cdt(CDT::VertexInsertionOrder::Auto,
                                    CDT::IntersectingConstraintEdges::TryResolve,
                                    0.0);
-    cdt.insertVertices(vertices);
-    cdt.insertEdges(edges);
-    cdt.eraseOuterTriangles();
-
-    if (cdt.vertices.size() < nv ||
-        cdt.vertices.size() >
-            static_cast<size_t>(std::numeric_limits<int32_t>::max()) ||
-        cdt.triangles.size() >
-            static_cast<size_t>(std::numeric_limits<int32_t>::max()))
-        throw std::runtime_error("the triangulation has an unexpected size");
+    RunCDT(cdt, vertices, edges, mesh);
     for (size_t i = nv; i < cdt.vertices.size(); ++i)
     {
         mesh.cross_x.push_back(cdt.vertices[i].x);
         mesh.cross_y.push_back(cdt.vertices[i].y);
     }
-    // CDT keeps triangles counter-clockwise by exact predicates. Testing the
-    // sign of a computed area here could only get thin ones wrong.
-    mesh.tri.reserve(3 * cdt.triangles.size());
-    for (const auto &t : cdt.triangles)
-        for (int k = 0; k < 3; ++k)
-            mesh.tri.push_back(static_cast<int32_t>(t.vertices[k]));
 
-    // CDT::Edge holds its lower vertex first.
-    std::vector<CDT::Edge> fixed(cdt.fixedEdges.begin(), cdt.fixedEdges.end());
-    std::sort(fixed.begin(), fixed.end(),
-              [](const CDT::Edge &a, const CDT::Edge &b)
-              { return a.verts() < b.verts(); });
-
-    // The input segments on each input edge, as offsets and rows.
-    std::vector<size_t> first(ne + 1, 0);
-    for (int32_t e : pool.seg_edge)
-        ++first[static_cast<size_t>(e) + 1];
-    std::partial_sum(first.begin(), first.end(), first.begin());
-    std::vector<int32_t> rows(pool.seg_edge.size());
-    {
-        auto next = first;
-        for (size_t i = 0; i < pool.seg_edge.size(); ++i)
-            rows[next[static_cast<size_t>(pool.seg_edge[i])]++] =
-                static_cast<int32_t>(i);
-    }
     std::unordered_map<CDT::Edge, size_t> inputEdge;
     inputEdge.reserve(ne);
     for (size_t i = 0; i < ne; ++i)
         inputEdge.emplace(edges[i], i);
-
-    std::vector<std::pair<int32_t, int8_t>> sources;
-    for (size_t k = 0; k < fixed.size(); ++k)
+    std::vector<Piece> pieces;
+    for (const CDT::Edge &e : cdt.fixedEdges)
     {
-        const CDT::Edge &e = fixed[k];
-        mesh.constraint.push_back(static_cast<int32_t>(e.v1()));
-        mesh.constraint.push_back(static_cast<int32_t>(e.v2()));
         // CDT leaves out the edge itself when it is an input edge that also
         // lies on a longer one.
         std::vector<CDT::Edge> originals;
         const auto it = cdt.pieceToOriginals.find(e);
         if (it != cdt.pieceToOriginals.end())
             originals.assign(it->second.begin(), it->second.end());
-        if (std::find(originals.begin(), originals.end(), e) == originals.end())
-            originals.push_back(e);
+        originals.push_back(e);
+        std::sort(originals.begin(), originals.end(),
+                  [](const CDT::Edge &a, const CDT::Edge &b)
+                  { return a.verts() < b.verts(); });
+        originals.erase(std::unique(originals.begin(), originals.end()),
+                        originals.end());
+        // CDT::Edge holds its lower vertex first.
         const auto &p = cdt.vertices[e.v1()], &q = cdt.vertices[e.v2()];
-        sources.clear();
+        const size_t before = pieces.size();
         for (const auto &o : originals)
         {
             const auto in = inputEdge.find(o);
@@ -193,25 +241,63 @@ inline Mesh Triangulate(const Pool &pool, FillRule rule)
             const auto &a = cdt.vertices[o.v1()], &b = cdt.vertices[o.v2()];
             const bool same =
                 e == o || (q.x - p.x) * (b.x - a.x) + (q.y - p.y) * (b.y - a.y) > 0;
-            for (size_t i = first[in->second]; i < first[in->second + 1]; ++i)
-            {
-                const bool along = pool.s0[static_cast<size_t>(rows[i])] ==
-                                   static_cast<int32_t>(o.v1());
-                sources.emplace_back(rows[i], same == along);
-            }
+            pieces.push_back({static_cast<int32_t>(e.v1()),
+                              static_cast<int32_t>(e.v2()), in->second, same});
         }
-        if (sources.empty())
+        if (pieces.size() == before)
             throw std::runtime_error("a constraint edge has no input segment");
-        std::sort(sources.begin(), sources.end());
-        sources.erase(std::unique(sources.begin(), sources.end()),
-                      sources.end());
-        for (const auto &s : sources)
-        {
-            mesh.src_edge.push_back(static_cast<int32_t>(k));
-            mesh.src_segment.push_back(s.first);
-            mesh.src_forward.push_back(s.second);
-        }
     }
+    SetConstraints(pool, pieces, mesh);
+    LabelTriangles(pool, rule, mesh);
+    return mesh;
+}
+
+// The same for a pool built on a grid, with crossings on the grid too. CDT
+// gets edges that meet only at vertices, in whole numbers, so it has nothing
+// to round and no crossing to resolve.
+inline Mesh Triangulate(const Pool &pool, FillRule rule, const Grid &grid)
+{
+    if (!grid.IsSet())
+        return Triangulate(pool, rule);
+    Mesh mesh;
+    if (pool.e0.empty())
+        return mesh;
+    std::vector<snap::Point> points;
+    points.reserve(pool.x.size());
+    for (size_t i = 0; i < pool.x.size(); ++i)
+        points.push_back({grid.Index(pool.x[i]), grid.Index(pool.y[i])});
+    const auto noded = snap::Node(std::move(points), pool.e0, pool.e1);
+    for (size_t i = pool.x.size(); i < noded.points.size(); ++i)
+    {
+        mesh.cross_x.push_back(grid.Value(noded.points[i].x));
+        mesh.cross_y.push_back(grid.Value(noded.points[i].y));
+    }
+    std::vector<Piece> pieces;
+    pieces.reserve(noded.route.size());
+    for (size_t e = 0; e < pool.e0.size(); ++e)
+        for (size_t k = noded.first[e]; k + 1 < noded.first[e + 1]; ++k)
+        {
+            const int32_t a = noded.route[k], b = noded.route[k + 1];
+            pieces.push_back({std::min(a, b), std::max(a, b), e, a < b});
+        }
+    SetConstraints(pool, pieces, mesh);
+
+    std::vector<CDT::V2d<double>> vertices;
+    vertices.reserve(noded.points.size());
+    for (const auto &p : noded.points)
+        vertices.emplace_back(static_cast<double>(p.x), static_cast<double>(p.y));
+    std::vector<CDT::Edge> edges;
+    edges.reserve(mesh.Constraints());
+    for (size_t i = 0; i < mesh.Constraints(); ++i)
+        edges.emplace_back(static_cast<CDT::VertInd>(mesh.constraint[2 * i]),
+                           static_cast<CDT::VertInd>(mesh.constraint[2 * i + 1]));
+    CDT::Triangulation<double> cdt(CDT::VertexInsertionOrder::Auto,
+                                   CDT::IntersectingConstraintEdges::NotAllowed,
+                                   0.0);
+    RunCDT(cdt, vertices, edges, mesh);
+    if (cdt.vertices.size() != vertices.size() ||
+        cdt.fixedEdges.size() != edges.size())
+        throw std::logic_error("the snapped edges were not fully noded");
     LabelTriangles(pool, rule, mesh);
     return mesh;
 }

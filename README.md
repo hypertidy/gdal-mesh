@@ -21,6 +21,9 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
   layers at once. Crossings become vertices, and every triangle has the set of
   features that cover it, so an overlay of any number of layers is a lookup.
   `--rule nonzero|evenodd|positive` says what counts as covered.
+- `create --snap STEP`: rounds vertices, and crossings when triangulating, to a
+  square grid, in the units of the CRS. Triangulation cannot fail on edges
+  that nearly coincide then. See "Snapping" below.
 - `gdal driver mesh info`: the manifest as JSON, with counts of vertices,
   edges and shared edges. `--check` reads the tables and tests every rule of
   the format, and fails when one is broken.
@@ -49,9 +52,29 @@ ogrinfo -ro -q -dialect SQLITE polygons.mesh -sql "
 
 `MATERIALIZED` matters: without it SQLite rescans the files for every row.
 
+## Snapping
+
+`--snap 0.001` is for making a triangulation robust. It is iterated snap
+rounding: every vertex and crossing goes to the nearest multiple of the step,
+and every edge bends through each one whose grid cell it enters. All layers go
+through it together, in exact integer arithmetic. After it edges meet only at
+vertices, and no vertex is within half a step of an edge that it is not on.
+
+- Vertices move up to 0.71 steps. Edges can move further, since a bent edge
+  may be bent again: up to 2.8 steps in random tests made to be bad. There is
+  no fixed limit.
+- It is not a cleaning tool. Two points closer than the step can still land on
+  neighbouring grid points, so slivers about a step wide can remain.
+- Polygons that are smaller than the grid collapse. `create` warns with the
+  number of features that cover nothing.
+- The step must be at least 1/2^40 of the largest coordinate: about 5e-6 for
+  UTM northings. Smaller is an error.
+- Without `--triangulate` only the vertices are rounded; edges are not bent.
+
 ## Known limits
 
-- **Edges that nearly coincide** can stop `--triangulate` with an error. A
+- **Edges that nearly coincide** can stop `--triangulate` with an error,
+  unless `--snap` is given. A
   crossing has to be rounded to doubles, and when two edges run almost along
   each other, or a vertex lies almost on an edge, CDT may find no valid place
   for it. Layers digitized separately along the same boundary are the likely
@@ -60,11 +83,11 @@ ogrinfo -ro -q -dialect SQLITE polygons.mesh -sql "
   are not covered area; points become vertices.
 - Crossing vertices have no z or m.
 - Everything is held in memory. 360,000 squares make 720,000 triangles in
-  about 6 s and 600 MB.
+  about 6 s and 600 MB, or 7.6 s with `--snap`.
 
 ## Build
 
-Needs GDAL 3.12 or later and a C++17 compiler.
+Needs GDAL 3.12 or later and GCC or Clang with C++17.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -90,6 +113,7 @@ Two scripts compare with R packages, so `ctest` does not run them:
 ## Layout
 
 - `src/pool.hpp`: the worker. Coordinates in, tables out; no GDAL.
+- `src/snap.hpp`: snap rounding; no GDAL. Needs `__int128`, so GCC or Clang.
 - `src/triangulate.hpp`: the pool to labelled triangles; no GDAL.
 - `third_party/`: the CDT library and polymer's `overlay.hpp`.
 - `src/meshio.*`: the directory, its tables and manifest.
@@ -97,8 +121,8 @@ Two scripts compare with R packages, so `ctest` does not run them:
 
 ## Next
 
-- A way through edges that nearly coincide: snapping as an explicit option, or
-  exact crossings from [laridae](https://github.com/hypertidy/laridae).
+- Perhaps exact crossings from [laridae](https://github.com/hypertidy/laridae),
+  for overlays that must not move a vertex.
 - `refine`, `dissolve`, and `export` to `geoarrow.triangles`.
 
 ## Provenance
