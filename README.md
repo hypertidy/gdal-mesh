@@ -156,6 +156,11 @@ export GDAL_DRIVER_PATH=$PWD/build:$(gdal-config --plugindir)
 gdal driver mesh --help
 ```
 
+`tests/docker.sh` builds and tests in the
+[gdal-r-ci](https://github.com/hypertidy/gdal-r-ci) images, by default with
+GDAL 3.12, 3.13 and the development version. Last run: 3.12.4, 3.13.4 and
+3.14.0beta1, all passing.
+
 Setting `GDAL_DRIVER_PATH` replaces GDAL's default plugin directory, so keep
 that directory in the list (as above) or drivers such as Parquet can
 disappear.
@@ -171,8 +176,7 @@ Two scripts compare with R packages, so `ctest` does not run them:
 
 `tests/compare-geos.py` compares `dissolve` with GEOS through shapely. On the
 same five overlays every polygon and coverage is valid. Features, and up to 400
-sets of each overlay,
-differ from GEOS's by at most 1e-15 of the total area.
+sets of each overlay, differ from GEOS's by at most 1e-15 of the total area.
 
 ## Layout
 
