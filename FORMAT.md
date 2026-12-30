@@ -152,6 +152,11 @@ wrong.
   this step, and the source coordinates are not kept. In the triangles form no two vertices are then the
   same, and a segment may bend: its constraints run through vertices that were
   near it, joined end to end from `s0` to `s1`.
+- **z of new vertices**: a crossing has the mean z of the input edges through
+  it that have one at both ends. `crossing_z_conflicts` in the manifest's counts
+  is the number of crossings with two edges that differ in z where they cross,
+  before any snapping of the crossing. A vertex that refining added has z from the constraint or
+  triangle that it was put on. m is null at both.
 - **Refining** (`refine`, an object, only when used): the limits of the last
   run, `min_angle` in degrees, `max_area` and `min_length`, each absent when
   there was none. They are what was asked for: triangles in sharp corners may
@@ -208,7 +213,7 @@ geometry, and drops a layer's metadata when it writes one.
 | no `triangles.depth` | required | `set_id` says what is inside |
 | no `constraints.segment`, `count` | optional | they follow from `edge_sources` |
 | `features.layer` | none | several inputs |
-| null z at crossings and added vertices | interpolated | the two segments may not agree |
+| z at crossings is the mean | interpolated | the segments may not agree; `crossing_z_conflicts` counts them |
 | `m` | an ordinary attribute | OGR geometries carry it |
 | `part`, `ring` numbering | not stated | |
 | `meshspec:*` keys | table metadata | in the manifest, see above |

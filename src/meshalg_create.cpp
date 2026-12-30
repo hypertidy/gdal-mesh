@@ -326,6 +326,13 @@ bool MeshCreateAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
                                      "inconsistent: some triangles may have "
                                      "the wrong features",
                         static_cast<GIntBig>(mesh.inconsistent_edges));
+        if (mesh.cross_z_conflicts)
+            ReportError(CE_Warning, CPLE_AppDefined,
+                        CPL_FRMT_GIB " crossings are of edges at different "
+                                     "heights, up to %.6g apart: they get the "
+                                     "mean",
+                        static_cast<GIntBig>(mesh.cross_z_conflicts),
+                        mesh.cross_z_range);
         if (grid.IsSet())
         {
             std::vector<bool> lost(static_cast<size_t>(feature), false);

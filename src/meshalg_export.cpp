@@ -395,7 +395,7 @@ bool MeshExportAlgorithm::RunImpl(GDALProgressFunc, void *)
         return false;
     if (e.missing)
         ReportError(CE_Warning, CPLE_AppDefined,
-                    CPL_FRMT_GIB " vertices, such as crossings, lack a z or m: "
+                    CPL_FRMT_GIB " vertices lack a z or m: "
                                  "it is written as NaN",
                     static_cast<GIntBig>(e.missing));
     if (e.repeated)

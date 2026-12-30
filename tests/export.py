@@ -123,13 +123,13 @@ def small(work):
     meta = pq.read_schema(f"{work}/out.parquet").field("triangles").metadata
     assert json.loads(meta[b"ARROW:extension:metadata"])["crs"]["id"]["code"] in (4326, "CRS84")
 
-    # z, which crossings do not have, and no CRS.
+    # z, which one square does not have, and no CRS.
     with open(f"{work}/z.csv", "w") as f:
         f.write('WKT\n"POLYGON Z ((0 0 1,2 0 1,2 2 1,0 2 1,0 0 1))"\n'
-                '"POLYGON Z ((1 1 5,3 1 5,3 3 5,1 3 5,1 1 5))"\n')
+                '"POLYGON ((1 1,3 1,3 3,1 3,1 1))"\n')
     gdal("create", "-q", "--triangulate", "--table-format", "Parquet", f"{work}/z.csv", f"{work}/z.mesh")
     check(f"{work}/z.mesh", work)
-    assert "2 vertices" in gdal("export", f"{work}/z.mesh", f"{work}/z.arrow")
+    assert "4 vertices" in gdal("export", f"{work}/z.mesh", f"{work}/z.arrow")
 
     # No triangles at all.
     gdal("create", "-q", "--triangulate", "--table-format", "Parquet", write("none"), f"{work}/none.mesh")

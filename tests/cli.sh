@@ -242,6 +242,24 @@ if $R "$W/tri.mesh" "$W/fine.mesh" 2>/dev/null; then fail "refine overwrote"; fi
 [ ! -e "$W/x.mesh" ] || fail "a failed refine left $W/x.mesh"
 gdal driver mesh info --check "$W/tri.mesh" > /dev/null
 
+# z: crossings get the mean of the edges, and refined vertices are between.
+printf 'WKT\n"POLYGON Z ((0 0 1,4 0 1,4 4 1,0 4 1,0 0 1))"\n"POLYGON Z ((2 2 5,6 2 5,6 6 5,2 6 5,2 2 5))"\n' > "$W/z.csv"
+$T "$W/z.csv" "$W/z.mesh" 2> "$W/z.err"
+has "$W/z.err" '2 crossings are of edges at different heights, up to 4 apart'
+gdal driver mesh info --check "$W/z.mesh" > "$W/z.json"
+has "$W/z.json" '"crossing_z_conflicts": *2'
+$R "$W/z.mesh" "$W/zfine.mesh" --max-area 0.5
+gdal driver mesh info --check "$W/zfine.mesh" > "$W/zfine.json"
+has "$W/zfine.json" '"crossing_z_conflicts": *2'
+for q in "z origin = 'crossing' AND z = 3" "zfine origin = 'crossing' AND z = 3"; do
+    ogrinfo -ro -al -so -where "${q#* }" "$W/${q%% *}.mesh" vertices > "$W/zq.txt"
+    has "$W/zq.txt" 'Feature Count: 2'
+done
+ogrinfo -ro -al -so -where "z IS NULL OR z < 1 OR z > 5" "$W/zfine.mesh" vertices > "$W/zq.txt"
+has "$W/zq.txt" 'Feature Count: 0'
+ogrinfo -ro -al -so -where "origin = 'added' AND z > 1 AND z < 5" "$W/zfine.mesh" vertices > "$W/zq.txt"
+has "$W/zq.txt" 'Feature Count: [1-9]'
+
 # No features at all.
 echo '{"type":"FeatureCollection","features":[]}' > "$W/none.geojson"
 gdal driver mesh create "$W/none.geojson" "$W/none.mesh" --table-format "$F"

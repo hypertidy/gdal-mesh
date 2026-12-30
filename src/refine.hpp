@@ -21,6 +21,7 @@ struct Refined
 {
     Mesh mesh;                             // cross_x and cross_y stay empty
     std::vector<double> added_x, added_y;  // rows after all of the input's
+    std::vector<double> added_z;           // empty when there is no z
     bool stopped = false;                  // at max_added
     // Covered triangles that still break a limit
     int64_t large = 0;
@@ -48,9 +49,12 @@ inline std::pair<double, int> SmallestAngle(const double (&x)[3],
 
 // Refines the covered triangles of a mesh. x and y have all its vertices, and
 // pool the segments that its edge_sources refer to. Input vertices do not
-// move, and constraints are only cut. Throws std::exception.
+// move, and constraints are only cut. z is empty, or has a value or NaN for
+// each vertex; those added get theirs from the edge or triangle of the input
+// mesh that they are on. Throws std::exception.
 inline Refined Refine(const Pool &pool, const std::vector<double> &x,
-                      const std::vector<double> &y, const Mesh &in,
+                      const std::vector<double> &y,
+                      const std::vector<double> &z, const Mesh &in,
                       FillRule rule, const RefineOptions &options)
 {
     Refined out;
@@ -74,14 +78,36 @@ inline Refined Refine(const Pool &pool, const std::vector<double> &x,
             row.push_back(static_cast<int32_t>(i));
             vertices.emplace_back(x[i], y[i]);
         }
-    std::vector<CDT::Edge> edges;
-    PairIndex constraints;
+    // Constraints that are no side of a triangle are outside, such as a line
+    // that runs past the polygons. They are kept as they are.
+    PairIndex all;
     for (size_t i = 0; i < in.Constraints(); ++i)
     {
+        bool isNew = false;
+        all.Add(static_cast<uint64_t>(in.constraint[2 * i]),
+                static_cast<uint64_t>(in.constraint[2 * i + 1]), isNew);
+        if (!isNew)
+            throw std::runtime_error("a constraint is listed twice");
+    }
+    std::vector<bool> isSide(in.Constraints(), false);
+    for (size_t h = 0; h < in.tri.size(); ++h)
+    {
+        const int32_t a = in.tri[h], b = in.tri[h % 3 == 2 ? h - 2 : h + 1];
+        const int32_t i = all.Find(static_cast<uint64_t>(std::min(a, b)),
+                                   static_cast<uint64_t>(std::max(a, b)));
+        if (i >= 0)
+            isSide[static_cast<size_t>(i)] = true;
+    }
+    std::vector<CDT::Edge> edges;
+    std::vector<size_t> source;  // constraint of in, for each of edges
+    PairIndex constraints;       // the same as edges
+    for (size_t i = 0; i < in.Constraints(); ++i)
+    {
+        if (!isSide[i])
+            continue;
+        source.push_back(i);
         const int32_t a = number[static_cast<size_t>(in.constraint[2 * i])],
                       b = number[static_cast<size_t>(in.constraint[2 * i + 1])];
-        if (a < 0 || b < 0)
-            throw std::runtime_error("a constraint is not on a triangle");
         edges.emplace_back(static_cast<CDT::VertInd>(a),
                            static_cast<CDT::VertInd>(b));
         bool isNew = false;
@@ -95,7 +121,7 @@ inline Refined Refine(const Pool &pool, const std::vector<double> &x,
 
     // Areas to leave alone are outside, or an enclosed gap. They end at
     // constraints, so find the sides of those that look out on them. Side
-    // 2 * i is the left of constraint i.
+    // 2 * i is the left of edge i.
     auto sideOf = [&](int32_t a, int32_t b) -> int64_t
     {
         const int32_t i = constraints.Find(static_cast<uint64_t>(std::min(a, b)),
@@ -188,6 +214,13 @@ inline Refined Refine(const Pool &pool, const std::vector<double> &x,
         for (size_t k = 0; k < 3; ++k)
             mesh.tri.push_back(row[t.vertices[k]]);
 
+    if (!z.empty())
+    {
+        const Surface surface(x, y, z, in.tri);
+        for (size_t i = 0; i < out.added_x.size(); ++i)
+            out.added_z.push_back(surface.At(out.added_x[i], out.added_y[i]));
+    }
+
     // Each piece takes over the sources of the constraint that it is part of.
     // row keeps the order of vertices, so lower ones stay first.
     struct Part
@@ -209,12 +242,27 @@ inline Refined Refine(const Pool &pool, const std::vector<double> &x,
                 throw std::runtime_error("a constraint edge has no source");
             const auto &p = cdt.vertices[e.v1()], &q = cdt.vertices[e.v2()],
                        &a = cdt.vertices[o.v1()], &b = cdt.vertices[o.v2()];
+            // A point on an edge has its z from that alone, not from the side
+            // it was rounded to.
+            for (CDT::VertInd v : {e.v1(), e.v2()})
+                if (!z.empty() && v >= nOld)
+                {
+                    const Point3 s{a.x, a.y, z[static_cast<size_t>(row[o.v1()])]},
+                        t{b.x, b.y, z[static_cast<size_t>(row[o.v2()])]};
+                    const auto &c = cdt.vertices[v];
+                    out.added_z[v - nOld] =
+                        Between(s.z, t.z, Along(s, t, c.x, c.y));
+                }
             parts.push_back(
-                {row[e.v1()], row[e.v2()], static_cast<size_t>(from),
+                {row[e.v1()], row[e.v2()], source[static_cast<size_t>(from)],
                  e == o ||
                      (q.x - p.x) * (b.x - a.x) + (q.y - p.y) * (b.y - a.y) > 0});
         }
     }
+    for (size_t i = 0; i < in.Constraints(); ++i)
+        if (!isSide[i])
+            parts.push_back(
+                {in.constraint[2 * i], in.constraint[2 * i + 1], i, true});
     std::sort(parts.begin(), parts.end(),
               [](const Part &a, const Part &b)
               { return a.v0 != b.v0 ? a.v0 < b.v0 : a.v1 < b.v1; });

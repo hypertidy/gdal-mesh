@@ -110,7 +110,26 @@ the CDT library.
   for.
 - An angle of 30 costs much more than 20: `inlandwaters` goes from 42,000
   triangles to 118,000 with 20, and to 344,000 with 30.
-- Added vertices have no z or m, and are not on the `--snap` grid.
+- Added vertices are not on the `--snap` grid. Their z is on the surface that
+  `IN` makes; see "Heights" below.
+
+## Heights
+
+z is carried, and takes no part in where triangles go.
+
+- A crossing gets the mean z of the input edges through it, each taken along
+  the edge. When two of them have another z where they cross, `create` warns
+  with the number of such crossings and the largest difference, and the manifest
+  has `crossing_z_conflicts`. With `--snap` that is judged before the point
+  moves, and edges that only the grid brought together do not count.
+- A vertex that `refine` adds on an input edge gets z along that edge. One
+  inside a triangle gets it from the plane through that triangle's corners, in
+  the mesh before refining. The refined triangles are others, so between
+  vertices the surface can differ a little from the one before.
+- Edges and triangles with a corner that has no z give none. So a layer without
+  z in an overlay leaves its own vertices, and those refined beside them,
+  without.
+- m is not interpolated.
 
 ## Export
 
@@ -131,7 +150,7 @@ the CDT library.
   from the mesh. Vertices of no triangle, `origin`, the paths and the feature
   attributes are left out: the mesh directory stays the complete form.
 - z and m go in the coordinates when the mesh has them, with NaN for vertices
-  that have none, such as crossings.
+  that have none.
 - The field's metadata has the CRS as PROJJSON, and `vertex_identity`.
 - pyarrow and R's arrow and nanoarrow read all of it as plain nested columns.
   GDAL reads the Parquet file with the triangles as JSON text, and skips that
@@ -166,7 +185,7 @@ vertices, and no vertex is within half a step of an edge that it is not on.
   case. No mesh is written then. polymer has the same limit.
 - `--triangulate` needs polygons. Lines in the input become constraints but
   are not covered area; points become vertices.
-- Crossings, and vertices added by `refine`, have no z or m.
+- Crossings, and vertices added by `refine`, have no m.
 - Everything is held in memory. 360,000 squares make 720,000 triangles in
   about 6 s and 600 MB, or 7.6 s with `--snap`.
 
@@ -212,6 +231,7 @@ sets of each overlay, differ from GEOS's by at most 1e-15 of the total area.
 - `src/pool.hpp`: the worker. Coordinates in, tables out; no GDAL.
 - `src/snap.hpp`: snap rounding; no GDAL. Needs `__int128`, so GCC or Clang.
 - `src/triangulate.hpp`: the pool to labelled triangles; no GDAL.
+- `src/height.hpp`: z for new vertices; no GDAL.
 - `src/refine.hpp`: more vertices for better triangles; no GDAL.
 - `src/dissolve.hpp`: triangles to polygons; no GDAL.
 - `third_party/`: the CDT library and polymer's `overlay.hpp`.
@@ -222,8 +242,7 @@ sets of each overlay, differ from GEOS's by at most 1e-15 of the total area.
 
 - Perhaps exact crossings from [laridae](https://github.com/hypertidy/laridae),
   for overlays that must not move a vertex.
-- z for added vertices, interpolated in the triangle or along the edge that
-  they are on.
+- z for vertices of a layer that has none, from the other layers.
 
 ## Provenance
 

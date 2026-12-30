@@ -596,6 +596,8 @@ bool MeshWriter::FinishRefined(const MeshDir &source, MeshTables &tables,
     std::vector<double> x(tables.pool.x), y(tables.pool.y);
     x.insert(x.end(), refined.added_x.begin(), refined.added_x.end());
     y.insert(y.end(), refined.added_y.begin(), refined.added_y.end());
+    tables.pool.z.insert(tables.pool.z.end(), refined.added_z.begin(),
+                         refined.added_z.end());
     std::vector<int8_t> origin(tables.n_input, 0);
     origin.resize(tables.n_input + tables.n_crossings, 1);
     origin.resize(x.size(), 2);
@@ -648,7 +650,7 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     if (!Close(std::move(m_features), "features"))
         return false;
 
-    // Input vertices, then crossings, which have no z or m.
+    // Input vertices, then crossings, which have no m.
     const size_t nInput = p.x.size();
     const size_t nVertices = nInput + (poMesh ? poMesh->cross_x.size() : 0);
     std::vector<double> x(p.x), y(p.y), z(p.z), m(p.m);
@@ -657,6 +659,7 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     {
         x.insert(x.end(), poMesh->cross_x.begin(), poMesh->cross_x.end());
         y.insert(y.end(), poMesh->cross_y.begin(), poMesh->cross_y.end());
+        z.insert(z.end(), poMesh->cross_z.begin(), poMesh->cross_z.end());
         origin.assign(nInput, 0);
         origin.resize(nVertices, 1);
     }
@@ -765,6 +768,8 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     if (poMesh)
     {
         count("crossings", static_cast<int64_t>(poMesh->cross_x.size()));
+        if (!p.z.empty())
+            count("crossing_z_conflicts", poMesh->cross_z_conflicts);
         for (const auto &c : TriangleCounts(*poMesh))
             count(c.first, c.second);
     }

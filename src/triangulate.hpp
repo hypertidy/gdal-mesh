@@ -10,6 +10,7 @@
 
 #include "CDT/CDT.h"
 #include "polymer/overlay.hpp"
+#include "height.hpp"
 #include "pool.hpp"
 #include "snap.hpp"
 
@@ -23,6 +24,9 @@ struct Mesh
 {
     // Vertices made where segments cross; their rows follow the pool's.
     std::vector<double> cross_x, cross_y;
+    std::vector<double> cross_z;    // empty when the pool has no z
+    int64_t cross_z_conflicts = 0;  // crossings whose edges have another z
+    double cross_z_range = 0;       // the largest difference there
     std::vector<int32_t> tri;      // 3 per triangle, counter-clockwise
     std::vector<int32_t> tri_set;  // covering set, or -1
     std::vector<int32_t> constraint;  // 2 per edge, lower vertex first, sorted
@@ -161,6 +165,40 @@ inline void SetConstraints(const Pool &pool, std::vector<Piece> &pieces,
     }
 }
 
+// The z of crossings: the mean over the input edges through each.
+inline void SetHeights(const Pool &pool, const std::vector<Piece> &pieces,
+                       Mesh &mesh)
+{
+    if (pool.z.empty())
+        return;
+    std::vector<std::pair<size_t, size_t>> through;  // crossing, input edge
+    const size_t nv = pool.x.size();
+    for (const Piece &p : pieces)
+        for (int32_t v : {p.v0, p.v1})
+            if (static_cast<size_t>(v) >= nv)
+                through.emplace_back(static_cast<size_t>(v) - nv, p.edge);
+    std::sort(through.begin(), through.end());
+    through.erase(std::unique(through.begin(), through.end()), through.end());
+    mesh.cross_z.assign(mesh.cross_x.size(),
+                        std::numeric_limits<double>::quiet_NaN());
+    auto at = [&pool](int32_t v)
+    {
+        const auto i = static_cast<size_t>(v);
+        return Point3{pool.x[i], pool.y[i], pool.z[i]};
+    };
+    for (size_t i = 0; i < through.size();)
+    {
+        const size_t c = through[i].first;
+        CrossingHeight height(mesh.cross_x[c], mesh.cross_y[c]);
+        for (; i < through.size() && through[i].first == c; ++i)
+            height.Add(at(pool.e0[through[i].second]),
+                       at(pool.e1[through[i].second]));
+        mesh.cross_z[c] = height.Mean();
+        mesh.cross_z_conflicts += height.Disagreement() > 0;
+        mesh.cross_z_range = std::max(mesh.cross_z_range, height.Disagreement());
+    }
+}
+
 // Runs CDT, and copies its triangles to mesh.
 inline void RunCDT(CDT::Triangulation<double> &cdt,
                    const std::vector<CDT::V2d<double>> &vertices,
@@ -248,6 +286,7 @@ inline Mesh Triangulate(const Pool &pool, FillRule rule)
             throw std::runtime_error("a constraint edge has no input segment");
     }
     SetConstraints(pool, pieces, mesh);
+    SetHeights(pool, pieces, mesh);
     LabelTriangles(pool, rule, mesh);
     return mesh;
 }
@@ -281,6 +320,7 @@ inline Mesh Triangulate(const Pool &pool, FillRule rule, const Grid &grid)
             pieces.push_back({std::min(a, b), std::max(a, b), e, a < b});
         }
     SetConstraints(pool, pieces, mesh);
+    SetHeights(pool, pieces, mesh);
 
     std::vector<CDT::V2d<double>> vertices;
     vertices.reserve(noded.points.size());

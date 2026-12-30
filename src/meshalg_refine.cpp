@@ -108,7 +108,7 @@ bool MeshRefineAlgorithm::RunImpl(GDALProgressFunc pfnProgress,
     Refined refined;
     try
     {
-        refined = Refine(pool, pool.x, pool.y, tables.mesh, tables.rule, m_options);
+        refined = Refine(pool, pool.x, pool.y, pool.z, tables.mesh, tables.rule, m_options);
     }
     catch (const std::exception &e)
     {

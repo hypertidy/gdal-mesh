@@ -123,6 +123,54 @@ static void SnapRandom(std::mt19937_64 &random, int64_t size)
     CHECK(m.inconsistent_edges == 0);
 }
 
+// Random triangles on a plane, not snapped and snapped: z of crossings and of
+// added vertices is on it too, and no crossing is of edges that disagree.
+static void HeightRandom(std::mt19937_64 &random, double origin, double step)
+{
+    std::uniform_real_distribution<double> u(0, 10);
+    const Grid grid(step);
+    PoolBuilder b(grid);
+    auto plane = [origin](double x, double y)
+    { return 100 + 2 * (x - origin) - 3 * (y - origin); };
+    for (int f = 0; f < 5; ++f)
+    {
+        double x[4], y[4], z[4];
+        for (int i = 0; i < 4; ++i)
+        {
+            x[i] = i == 3 ? x[0] : origin + u(random);
+            y[i] = i == 3 ? y[0] : origin + u(random);
+            z[i] = plane(step > 0 ? grid.Round(x[i]) : x[i],
+                         step > 0 ? grid.Round(y[i]) : y[i]);
+        }
+        b.AddPath(f, 0, 0, Role::Shell, x, y, z, nullptr, 4);
+    }
+    const Pool &p = b.Get();
+    const Mesh m = Triangulate(p, FillRule::NonZero, grid);
+    CHECK(m.cross_z.size() == m.cross_x.size());
+    CHECK(m.cross_z_conflicts == 0);
+    // Rounding, or the moves of snapping, times the slope.
+    const double close = 1e-7 + 10 * step;
+    std::vector<double> x(p.x), y(p.y), z(p.z);
+    for (size_t i = 0; i < m.cross_x.size(); ++i)
+    {
+        CHECK(std::fabs(m.cross_z[i] - plane(m.cross_x[i], m.cross_y[i])) < close);
+        x.push_back(m.cross_x[i]);
+        y.push_back(m.cross_y[i]);
+        z.push_back(m.cross_z[i]);
+    }
+    RefineOptions o;
+    o.max_area = 0.1;
+    o.min_length = 1e-4;
+    o.max_added = 1000000;
+    const Refined r = Refine(p, x, y, z, m, FillRule::NonZero, o);
+    CHECK(!r.added_x.empty() && r.added_z.size() == r.added_x.size());
+    int64_t off = 0;
+    for (size_t i = 0; i < r.added_z.size(); ++i)
+        off += !(std::fabs(r.added_z[i] - plane(r.added_x[i], r.added_y[i])) <
+                 close);
+    CHECK(off == 0);
+}
+
 // Area by covering features.
 static std::map<std::vector<int32_t>, double>
 SetAreas(const std::vector<double> &x, const std::vector<double> &y, const Mesh &m)
@@ -170,7 +218,8 @@ static void RefineRandom(std::mt19937_64 &random, double maxArea)
     o.max_area = maxArea;
     o.min_length = 1e-6;
     o.max_added = 1000000;
-    const Refined r = Refine(p, x, y, m, FillRule::NonZero, o);
+    const std::vector<double> z;
+    const Refined r = Refine(p, x, y, z, m, FillRule::NonZero, o);
     const auto before = SetAreas(x, y, m);
     const size_t nOld = x.size();
     x.insert(x.end(), r.added_x.begin(), r.added_x.end());
@@ -507,21 +556,109 @@ int main()
         RefineOptions o;
         o.min_length = 1e-3;
         o.max_added = 100000;
-        const Refined r = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        const Refined r = Refine(p, p.x, p.y, p.z, m, FillRule::NonZero, o);
         CHECK(r.sharp == 1 && r.sharp_input == 1);
         CHECK(r.smallest_angle >= 20);
         o.min_angle = 0;
         o.max_area = 0.5;
-        const Refined q = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        const Refined q = Refine(p, p.x, p.y, p.z, m, FillRule::NonZero, o);
         CHECK(q.large == 0 && q.mesh.Triangles() >= 100);
         o.max_added = 5;
-        const Refined s = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        const Refined s = Refine(p, p.x, p.y, p.z, m, FillRule::NonZero, o);
         CHECK(s.stopped && s.added_x.size() == 5);
     }
     {
         std::mt19937_64 random(3);
         for (int i = 0; i < 60; ++i)
             RefineRandom(random, i % 3 ? 0.0 : 0.05);
+    }
+    {
+        std::mt19937_64 random(4);
+        for (int i = 0; i < 100; ++i)
+            HeightRandom(random, i % 2 ? 0 : 5e6, i % 4 < 2 ? 0.0 : 0.01);
+    }
+    {
+        // Flat squares at 1 and 5, and one without z that crosses the second:
+        // the mean of two heights, or the only one.
+        PoolBuilder b;
+        const double q[] = {0, 2, 2, 0, 0}, r[] = {0, 0, 2, 2, 0};
+        double x[5], y[5], z[5];
+        for (int f = 0; f < 3; ++f)
+        {
+            for (int i = 0; i < 5; ++i)
+            {
+                x[i] = q[i] + f;
+                y[i] = r[i] + f;
+                z[i] = f ? 5 : 1;
+            }
+            b.AddPath(f, 0, 0, Role::Shell, x, y, f < 2 ? z : nullptr, nullptr, 5);
+        }
+        const Pool &p = b.Get();
+        const Mesh m = Triangulate(p, FillRule::NonZero);
+        CHECK(m.cross_x.size() == 4 && m.cross_z_conflicts == 2);
+        CHECK(m.cross_z_range == 4);
+        for (size_t i = 0; i < 4; ++i)
+            CHECK(m.cross_z[i] == (m.cross_x[i] + m.cross_y[i] < 4 ? 3 : 5));
+    }
+    {
+        // A line through a square and past it, and one that misses it: both
+        // are still there after refining, the parts outside uncut.
+        PoolBuilder b;
+        const double x[] = {-5, 3, 9}, y[] = {1, 1.5, 1.5}, w[] = {20, 20, 21};
+        Square(b, 0, 0, Role::Shell, 0, 0, 4);
+        b.AddPath(1, 0, 0, Role::Line, x, y, nullptr, nullptr, 3);
+        b.AddPath(2, 0, 0, Role::Line, w, y, nullptr, nullptr, 3);
+        const Pool &p = b.Get();
+        const Mesh m = Triangulate(p, FillRule::NonZero);
+        std::vector<double> vx(p.x), vy(p.y);
+        vx.insert(vx.end(), m.cross_x.begin(), m.cross_x.end());
+        vy.insert(vy.end(), m.cross_y.begin(), m.cross_y.end());
+        RefineOptions o;
+        o.max_area = 0.1;
+        o.max_added = 100000;
+        const Refined r = Refine(p, vx, vy, {}, m, FillRule::NonZero, o);
+        vx.insert(vx.end(), r.added_x.begin(), r.added_x.end());
+        vy.insert(vy.end(), r.added_y.begin(), r.added_y.end());
+        std::vector<double> length(p.s0.size(), 0), want(p.s0.size(), 0);
+        for (size_t i = 0; i < r.mesh.src_edge.size(); ++i)
+        {
+            const auto e = size_t(r.mesh.src_edge[i]);
+            const auto c = size_t(r.mesh.constraint[2 * e]),
+                       d = size_t(r.mesh.constraint[2 * e + 1]);
+            length[size_t(r.mesh.src_segment[i])] +=
+                std::hypot(vx[c] - vx[d], vy[c] - vy[d]);
+        }
+        for (size_t i = 0; i < p.s0.size(); ++i)
+        {
+            want[i] = std::hypot(p.x[size_t(p.s0[i])] - p.x[size_t(p.s1[i])],
+                                 p.y[size_t(p.s0[i])] - p.y[size_t(p.s1[i])]);
+            CHECK(std::fabs(length[i] - want[i]) < 1e-12);
+        }
+        CHECK(*std::min_element(r.added_x.begin(), r.added_x.end()) >= 0 &&
+              *std::max_element(r.added_x.begin(), r.added_x.end()) <= 4);
+    }
+    {
+        // A peak in a square: the sides stay at 0, and points inside are on
+        // the four faces.
+        PoolBuilder b;
+        const double x[] = {0, 4, 4, 0, 0}, y[] = {0, 0, 4, 4, 0}, z[] = {0, 0, 0, 0, 0},
+                     px = 2, pz = 8;
+        b.AddPath(0, 0, 0, Role::Shell, x, y, z, nullptr, 5);
+        b.AddPath(1, 0, 0, Role::Point, &px, &px, &pz, nullptr, 1);
+        const Pool &p = b.Get();
+        const Mesh m = Triangulate(p, FillRule::NonZero);
+        CHECK(m.Triangles() == 4);
+        RefineOptions o;
+        o.max_area = 0.05;
+        o.max_added = 100000;
+        const Refined r = Refine(p, p.x, p.y, p.z, m, FillRule::NonZero, o);
+        CHECK(r.added_z.size() > 100);
+        for (size_t i = 0; i < r.added_z.size(); ++i)
+        {
+            const double d = std::max(std::fabs(r.added_x[i] - 2),
+                                      std::fabs(r.added_y[i] - 2));
+            CHECK(std::fabs(r.added_z[i] - (8 - 4 * d)) < 1e-12);
+        }
     }
     std::puts(failures ? "FAILED" : "pool OK");
     return failures != 0;
