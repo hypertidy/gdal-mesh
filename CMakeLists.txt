@@ -36,9 +36,12 @@ add_executable(test_pool tests/test_pool.cpp)
 target_include_directories(test_pool PRIVATE src)
 target_include_directories(test_pool SYSTEM PRIVATE third_party)
 
+# No fused multiply-add behind our back (the default on arm64): it rounds
+# crossings differently, so the mesh would depend on the machine, and the exact
+# predicates assume that each operation is rounded.
 foreach(t gdal_MESH test_pool)
   target_compile_options(${t} PRIVATE
-    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra>)
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -ffp-contract=off>)
 endforeach()
 
 include(GNUInstallDirs)
