@@ -1,3 +1,6 @@
+# Linux: the hypertidy/gdal-r-ci images (GDAL, PROJ and GEOS built from source;
+# :dev = GDAL HEAD). tests/docker.sh does the same on a local machine.
+# macOS: conda-forge.
 name: ci
 
 on:
@@ -6,14 +9,40 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
-  conda:
-    name: conda-forge GDAL ${{ matrix.gdal }} (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  linux:
+    name: gdal-r-ci ${{ matrix.gdal }}
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        gdal: [gdal-3.12, gdal-3.13, dev]
+    # GDAL HEAD is an early warning, and does not fail the run.
+    continue-on-error: ${{ matrix.gdal == 'dev' }}
+    container:
+      image: ghcr.io/hypertidy/gdal-r-python:${{ matrix.gdal }}
+      options: --user root
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: gdal --version
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build --parallel 4
+      - run: ctest --test-dir build --output-on-failure | tee ctest.log
+      - name: No test was skipped
+        run: "! grep Skipped ctest.log"
+
+  macos:
+    name: conda-forge GDAL ${{ matrix.gdal }} (macOS)
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
         gdal: ["3.12", "3.13"]
     defaults:
       run:
