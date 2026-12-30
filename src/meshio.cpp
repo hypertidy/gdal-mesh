@@ -465,6 +465,8 @@ bool MeshWriter::StartFeatures(const std::vector<OGRLayer *> &layers)
         }
     }
     for (const auto &oField : fields)
+        m_columns.push_back(oField.GetNameRef());
+    for (const auto &oField : fields)
         if (m_featureLayer->CreateField(&oField) != OGRERR_NONE)
             return false;
     if (m_featureLayer->GetLayerDefn()->GetFieldCount() !=
@@ -626,6 +628,15 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     for (const auto &osLayer : m_layers)
         oLayers.Add(osLayer);
     oRoot.Add("layers", oLayers);
+    CPLJSONArray oLayerFields;
+    for (const auto &map : m_fieldMap)
+    {
+        CPLJSONArray oFields;
+        for (int i : map)
+            oFields.Add(m_columns[static_cast<size_t>(i)]);
+        oLayerFields.Add(oFields);
+    }
+    oRoot.Add("layer_fields", oLayerFields);
     if (poSRS)
     {
         const char *const apszOptions[] = {"FORMAT=WKT2_2019", nullptr};

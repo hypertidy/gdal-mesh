@@ -1,8 +1,11 @@
 // The worker without GDAL.
+#include "dissolve.hpp"
 #include "triangulate.hpp"
 
 #include <cstdio>
+#include <map>
 #include <random>
+#include <set>
 
 using namespace gdalmesh;
 
@@ -119,8 +122,103 @@ static void SnapRandom(std::mt19937_64 &random, int64_t size)
     CHECK(m.inconsistent_edges == 0);
 }
 
+static double Area(const Ring &r, const std::vector<double> &x,
+                   const std::vector<double> &y)
+{
+    double a = 0;
+    for (size_t i = 0; i < r.size(); ++i)
+    {
+        const auto p = size_t(r[i]), q = size_t(r[(i + 1) % r.size()]);
+        a += (x[p] * y[q] - x[q] * y[p]) / 2;
+    }
+    return a;
+}
+
+// Random groups of triangles of an n x n grid of split squares: rings do not
+// repeat a vertex, turn the right way, and have the area and sides they should.
+static void DissolveRandom(std::mt19937_64 &random, int n, unsigned percent)
+{
+    std::vector<double> x, y;
+    std::vector<int32_t> tri;
+    for (int j = 0; j <= n; ++j)
+        for (int i = 0; i <= n; ++i)
+        {
+            x.push_back(i);
+            y.push_back(j);
+        }
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i)
+        {
+            const int a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+            tri.insert(tri.end(), {a, b, d, d, c, a});
+        }
+    Dissolver dissolver(x, y, tri);
+    for (int pass = 0; pass < 3; ++pass)  // the state is reset in between
+    {
+        std::vector<int32_t> group;
+        for (int32_t t = 0; t < 2 * n * n; ++t)
+            if (random() % 100 < percent)
+                group.push_back(t);
+        std::map<std::pair<int32_t, int32_t>, int> sides;
+        for (int32_t t : group)
+            for (int k = 0; k < 3; ++k)
+            {
+                const int32_t a = tri[size_t(3 * t + k)],
+                              b = tri[size_t(3 * t + (k + 1) % 3)];
+                if (sides.erase({b, a}) == 0)
+                    sides[{a, b}] = 1;
+            }
+        double total = 0;
+        size_t repeats = 0, wrong = 0;
+        for (const Rings &rings : dissolver.Polygons(group))
+        {
+            double shell = 0;
+            for (size_t i = 0; i < rings.size(); ++i)
+            {
+                const Ring &r = rings[i];
+                repeats += std::set<int32_t>(r.begin(), r.end()).size() != r.size();
+                const double a = Area(r, x, y);
+                wrong += i == 0 ? a <= 0 : a >= 0;
+                total += a;
+                shell += a;
+                for (size_t k = 0; k < r.size(); ++k)
+                    wrong += sides.erase({r[k], r[(k + 1) % r.size()]}) != 1;
+            }
+            wrong += shell <= 0;
+        }
+        CHECK(repeats == 0);
+        CHECK(wrong == 0);
+        CHECK(sides.empty());
+        CHECK(total == 0.5 * double(group.size()));
+    }
+}
+
 int main()
 {
+    {
+        std::mt19937_64 random(2);
+        for (int n : {1, 2, 3, 8, 30})
+            for (unsigned percent : {10, 50, 70, 90, 100})
+                DissolveRandom(random, n, percent);
+    }
+    {
+        // Three triangles on one side, and two that run the same way.
+        const std::vector<double> x{0, 1, 0, 1, 2}, y{0, 0, 1, 1, 2};
+        for (const auto &tri : {std::vector<int32_t>{0, 1, 2, 1, 0, 3, 0, 1, 4},
+                                std::vector<int32_t>{0, 1, 2, 0, 1, 3}})
+        {
+            bool thrown = false;
+            try
+            {
+                Dissolver d(x, y, tri);
+            }
+            catch (const std::runtime_error &)
+            {
+                thrown = true;
+            }
+            CHECK(thrown);
+        }
+    }
     {
         std::mt19937_64 random(1);
         for (int i = 0; i < 40; ++i)

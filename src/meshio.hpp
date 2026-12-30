@@ -67,6 +67,7 @@ class MeshWriter
     bool m_open = false;
     std::vector<std::string> m_layers;
     std::vector<std::vector<int>> m_fieldMap;  // per layer: field -> column
+    std::vector<std::string> m_columns;        // of features
     int64_t m_nFeatures = 0;
 };
 
@@ -147,6 +148,7 @@ bool ReadColumns(const MeshDir &mesh, const char *pszTable,
 }
 
 GDALAlgorithm *NewCreateAlgorithm();
+GDALAlgorithm *NewDissolveAlgorithm();
 GDALAlgorithm *NewExportAlgorithm();
 GDALAlgorithm *NewInfoAlgorithm();
 

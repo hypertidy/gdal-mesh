@@ -175,6 +175,32 @@ if [ "$F" = CSV ]; then
     has "$W/bad2.err" 'covering sets are not'
 fi
 
+# Back to polygons: the 6 sets, with the fields of both layers.
+D="gdal driver mesh dissolve -q"
+$D "$W/tri.mesh" "$W/sets.geojson"
+ogrinfo -ro -al "$W/sets.geojson" > "$W/sets.txt"
+for want in 'Feature Count: 6' 'one_size (String) = 1' 'two_size (String) = big' \
+    'one_src_layer (String) = q' 'two_fid (Integer) = 2' 'n_features (Integer) = 2'; do
+    has "$W/sets.txt" "$want"; done
+grep -q two_src_layer "$W/sets.txt" && fail "a field in a layer that lacks it"
+# Per feature, then per value of a field: 4 squares, and the two layers' names.
+$D "$W/tri.mesh" "$W/each.geojson" --by feature
+ogrinfo -ro -al "$W/each.geojson" > "$W/each.txt"
+has "$W/each.txt" 'Feature Count: 4'
+has "$W/each.txt" 'layer (String) = two'
+$D "$W/tri.mesh" "$W/field.geojson" --field layer
+ogrinfo -ro -al "$W/field.geojson" > "$W/field.txt"
+has "$W/field.txt" 'Feature Count: 2'
+has "$W/field.txt" 'n_features (Integer) = 2'
+# Refusals.
+if $D "$W/tri.mesh" "$W/each.geojson" 2>/dev/null; then fail "wrote over a file"; fi
+$D "$W/tri.mesh" "$W/each.geojson" --overwrite
+if $D "$W/tri.mesh" "$W/tri.mesh" --overwrite 2>/dev/null; then fail "wrote over the mesh"; fi
+if $D "$W/o.mesh" "$W/x.geojson" 2>/dev/null; then fail "dissolved a pool"; fi
+if $D "$W/tri.mesh" "$W/x.geojson" --field nope 2>/dev/null; then fail "no such field"; fi
+if $D "$W/tri.mesh" "$W/x.geojson" --field size --by set 2>/dev/null; then fail "--by and --field"; fi
+[ ! -e "$W/x.geojson" ] || fail "a failed dissolve left a file"
+
 # No features at all.
 echo '{"type":"FeatureCollection","features":[]}' > "$W/none.geojson"
 gdal driver mesh create "$W/none.geojson" "$W/none.mesh" --table-format "$F"
@@ -182,4 +208,5 @@ gdal driver mesh info --check "$W/none.mesh" > /dev/null
 ogrinfo -ro -al "$W/none.mesh" vertices > /dev/null
 $T "$W/none.geojson" "$W/none2.mesh"
 gdal driver mesh info --check "$W/none2.mesh" > /dev/null
+$D "$W/none2.mesh" "$W/none.csv"
 echo "cli $F OK"

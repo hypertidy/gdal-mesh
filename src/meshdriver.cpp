@@ -67,6 +67,8 @@ GDALAlgorithm *InstantiateAlgorithm(const std::vector<std::string> &aosPath)
         return nullptr;
     if (aosPath[0] == "create")
         return gdalmesh::NewCreateAlgorithm();
+    if (aosPath[0] == "dissolve")
+        return gdalmesh::NewDissolveAlgorithm();
 #ifdef MESH_HAVE_ARROW
     if (aosPath[0] == "export")
         return gdalmesh::NewExportAlgorithm();
@@ -101,6 +103,7 @@ void GDALRegisterMe()
     poDriver->pfnOpen = MeshDataset::Open;
     poDriver->pfnInstantiateAlgorithm = InstantiateAlgorithm;
     poDriver->DeclareAlgorithm({"create"});
+    poDriver->DeclareAlgorithm({"dissolve"});
 #ifdef MESH_HAVE_ARROW
     poDriver->DeclareAlgorithm({"export"});
 #endif

@@ -24,6 +24,9 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 - `create --snap STEP`: rounds vertices, and crossings when triangulating, to a
   square grid, in the units of the CRS. Triangulation cannot fail on edges
   that nearly coincide then. See "Snapping" below.
+- `gdal driver mesh dissolve`: the triangles merged back into polygons, in any
+  format that OGR writes. With `create --triangulate` before it, that is an
+  overlay of any number of layers. See "Dissolve" below.
 - `gdal driver mesh export`: the triangles as one `geoarrow.triangles` column,
   the draft GeoArrow type, in an Arrow or Parquet file. See "Export" below.
 - `gdal driver mesh info`: the manifest as JSON, with counts of vertices,
@@ -37,6 +40,7 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 ```sh
 gdal driver mesh create polygons.gpkg polygons.mesh
 gdal driver mesh create soil.gpkg field.gpkg overlay.mesh --triangulate
+gdal driver mesh dissolve overlay.mesh overlay.gpkg
 gdal driver mesh export overlay.mesh overlay.arrow
 gdal driver mesh info --check polygons.mesh
 ogrinfo polygons.mesh
@@ -54,6 +58,30 @@ ogrinfo -ro -q -dialect SQLITE polygons.mesh -sql "
 ```
 
 `MATERIALIZED` matters: without it SQLite rescans the files for every row.
+
+## Dissolve
+
+One output feature, a multipolygon, for each:
+
+- set of covering features (`--by set`, the default): the overlay. It has
+  `set_id`, `n_features`, `features` (row numbers in the mesh's `features`
+  table; JSON text where the format has no lists), and the fields of the input.
+  With several layers those are named `<layer>_<field>`, and the source FID is
+  `<layer>_fid`; with one, `source_fid`.
+- input feature (`--by feature`), with its own fields.
+- value of a field (`--field NAME`), with `n_features`, the number merged.
+
+Nothing is computed on coordinates: rings are walked along the mesh, and keep
+every vertex on them. So polygons on either side of a boundary have the same
+vertices, and the sets make a valid coverage.
+
+- When a set has several features of one layer, that layer's fields are null
+  there, with a warning. `features` still lists them all.
+- Input fields of the same name share a type, chosen by `create`: a number in
+  one layer and text in another is text in both columns.
+- `--by feature` and `--field` keep a row, without geometry, for a feature that
+  covers nothing, such as a line or a polygon that `--snap` collapsed.
+- Enclosed gaps are not written. The polygons are 2D.
 
 ## Export
 
@@ -141,11 +169,17 @@ Two scripts compare with R packages, so `ctest` does not run them:
   [polymer](https://github.com/hypertidy/polymer) 0.4.0's. Both use the same
   CDT and labelling code, so this checks how it is used, not that code itself.
 
+`tests/compare-geos.py` compares `dissolve` with GEOS through shapely. On the
+same five overlays every polygon and coverage is valid. Features, and up to 400
+sets of each overlay,
+differ from GEOS's by at most 1e-15 of the total area.
+
 ## Layout
 
 - `src/pool.hpp`: the worker. Coordinates in, tables out; no GDAL.
 - `src/snap.hpp`: snap rounding; no GDAL. Needs `__int128`, so GCC or Clang.
 - `src/triangulate.hpp`: the pool to labelled triangles; no GDAL.
+- `src/dissolve.hpp`: triangles to polygons; no GDAL.
 - `third_party/`: the CDT library and polymer's `overlay.hpp`.
 - `src/meshio.*`: the directory, its tables and manifest.
 - `src/meshalg_*.cpp`, `src/meshdriver.cpp`: the commands and the driver.
@@ -154,7 +188,7 @@ Two scripts compare with R packages, so `ctest` does not run them:
 
 - Perhaps exact crossings from [laridae](https://github.com/hypertidy/laridae),
   for overlays that must not move a vertex.
-- `refine` and `dissolve`.
+- `refine`.
 
 ## Provenance
 

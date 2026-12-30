@@ -175,6 +175,7 @@ wrong.
   "index_type": "int32",
   "table_format": "Parquet",
   "layers": ["inlandwaters"],
+  "layer_fields": [["ID", "Province"]],
   "crs": "<WKT2, or null>",
   "extent": [0, 0, 6, 3],
   "counts": { "vertices": 12, "shared_edges": 1, "...": 0 },
@@ -186,7 +187,10 @@ wrong.
 The manifest is written last, so a directory without one is not a mesh. Table
 names are plain file names in the directory.
 
-It is needed because the table files cannot carry this: GDAL (3.14.0beta2)
+`layer_fields` lists, for each of `layers`, the columns of `features` that hold
+its fields, in its order.
+
+The manifest is needed because the table files cannot carry this: GDAL (3.14.0beta2)
 does not expose the key-value metadata of a Parquet or Arrow file with no
 geometry, and drops a layer's metadata when it writes one.
 
