@@ -86,15 +86,17 @@ class MeshInfoAlgorithm final : public GDALAlgorithm
                      np = p[0].size(), nf = f[0].size();
 
         // Crossings are rounded, so only input vertices must be distinct. On a
-        // grid all are, and all lie on it.
+        // grid all are, and all lie on it, but for those that refine added.
         const auto oCounts = mesh.manifest.GetObj("counts");
         const bool bTriangles =
             mesh.manifest.GetString("form") == "triangles";
         const auto nCross = static_cast<size_t>(
             std::max<GInt64>(0, oCounts.GetLong("crossings", 0)));
+        const auto nAdded = static_cast<size_t>(
+            std::max<GInt64>(0, oCounts.GetLong("added", 0)));
         const Grid grid(mesh.manifest.GetDouble("snap", 0));
         PairIndex vertexIndex, edgeIndex;
-        for (size_t i = 0; i + (grid.IsSet() ? 0 : nCross) < nv; ++i)
+        for (size_t i = 0; i + nAdded + (grid.IsSet() ? 0 : nCross) < nv; ++i)
         {
             if (grid.IsSet())
                 rule(IsOn(grid, v[0][i]) && IsOn(grid, v[1][i]),

@@ -80,6 +80,7 @@ class MeshDissolveAlgorithm final : public GDALAlgorithm
         std::vector<int32_t> tri;
         std::vector<int64_t> tri_set, sf_set, sf_feature;
         size_t n_sets = 0;
+        size_t n_added = 0;  // vertices, the last ones
         std::unique_ptr<GDALDataset> featureDS;  // owns the definition
         std::vector<OGRFeatureUniquePtr> features;
         std::vector<int> layer;  // of each feature
@@ -140,6 +141,8 @@ bool MeshDissolveAlgorithm::Load(Data &d)
                     m_input.c_str(), pszWhat);
         return false;
     };
+    d.n_added = static_cast<size_t>(std::max<GInt64>(
+        0, d.dir.manifest.GetObj("counts").GetLong("added", 0)));
     d.x = std::move(v[0]);
     d.y = std::move(v[1]);
     for (size_t i = 0; i < t[0].size(); ++i)
@@ -366,7 +369,8 @@ bool MeshDissolveAlgorithm::Write(const Data &d, OGRLayer *poLayer,
                      : bByField ? groups.size()
                                 : d.features.size();
 
-    Dissolver dissolver(d.x, d.y, d.tri);
+    Dissolver dissolver(d.x, d.y, d.tri,
+                       d.x.size() - std::min(d.x.size(), d.n_added));
     int64_t nAmbiguous = 0;
     std::vector<int32_t> sets, group;
     for (size_t i = 0; i < n; ++i)

@@ -45,7 +45,7 @@ columns that point at it.
 |---|---|---|
 | x, y | float64 | |
 | z, m | float64, optional | present when any input coordinate has one; null where none does |
-| origin | string | form `triangles` only: `input` or `crossing` |
+| origin | string | form `triangles` only: `input`, `crossing` or `added` |
 
 `segments`: one row per input segment, in path order
 
@@ -95,7 +95,9 @@ manifest lists it in `renamed_fields`.
 
 In `vertices` the crossings come after all the input vertices, which keep
 their row numbers. With `snap`, a crossing that lands on a vertex is not
-repeated.
+repeated. Vertices that `refine` added come last, and the manifest has their
+number (`added`, absent before refining). A reader can leave out those on a
+constraint without changing any boundary, but for rounding to doubles.
 
 `triangles`: one row per triangle, counter-clockwise
 
@@ -146,10 +148,14 @@ wrong.
   In the triangles form the identity is `"noded"`: crossings are vertices too,
   rounded to doubles, and one may have the same coordinates as another vertex.
 - **Snapping** (`snap`, a number, only when used): all x and y, crossings
-  included, are the doubles nearest to multiples of this step, and the source
-  coordinates are not kept. In the triangles form no two vertices are then the
+  included but not `added` vertices, are the doubles nearest to multiples of
+  this step, and the source coordinates are not kept. In the triangles form no two vertices are then the
   same, and a segment may bend: its constraints run through vertices that were
   near it, joined end to end from `s0` to `s1`.
+- **Refining** (`refine`, an object, only when used): the limits of the last
+  run, `min_angle` in degrees, `max_area` and `min_length`, each absent when
+  there was none. They are what was asked for: triangles in sharp corners may
+  not meet them. `segments` and `edges` still refer to input vertices only.
 - **Crossings are not vertices** in the pool form. Paths that cross without a common vertex
   stay unconnected, and so does a vertex lying on another path's segment.
 - **Rings** lose their closing coordinate and gain a closing segment. The
@@ -202,7 +208,7 @@ geometry, and drops a layer's metadata when it writes one.
 | no `triangles.depth` | required | `set_id` says what is inside |
 | no `constraints.segment`, `count` | optional | they follow from `edge_sources` |
 | `features.layer` | none | several inputs |
-| null z at crossings | interpolated | the two segments may not agree |
+| null z at crossings and added vertices | interpolated | the two segments may not agree |
 | `m` | an ordinary attribute | OGR geometries carry it |
 | `part`, `ring` numbering | not stated | |
 | `meshspec:*` keys | table metadata | in the manifest, see above |

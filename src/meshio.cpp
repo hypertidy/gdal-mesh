@@ -14,9 +14,6 @@
 namespace gdalmesh
 {
 
-namespace
-{
-
 // A column pointing into a Pool or Mesh. NaN, and negative int32, are written
 // as null.
 struct Column
@@ -67,9 +64,12 @@ struct Column
     }
 };
 
+namespace
+{
+
 const char *OriginName(int8_t code)
 {
-    return code ? "crossing" : "input";
+    return code == 0 ? "input" : code == 1 ? "crossing" : "added";
 }
 
 std::string Extension(GDALDriver *poDriver)
@@ -255,6 +255,18 @@ bool IsPlainFileName(const std::string &osFile)
 {
     return !osFile.empty() && osFile != "." && osFile != ".." &&
            osFile.find_first_of("/\\") == std::string::npos;
+}
+
+std::vector<std::pair<const char *, int64_t>> TriangleCounts(const Mesh &mesh)
+{
+    return {{"triangles", static_cast<int64_t>(mesh.Triangles())},
+            {"uncovered_triangles",
+             std::count(mesh.tri_set.begin(), mesh.tri_set.end(), -1)},
+            {"constraints", static_cast<int64_t>(mesh.Constraints())},
+            {"edge_sources", static_cast<int64_t>(mesh.src_edge.size())},
+            {"sets", mesh.n_sets},
+            {"max_cover", mesh.max_cover},
+            {"inconsistent_edges", mesh.inconsistent_edges}};
 }
 
 const char *RoleName(Role role)
@@ -492,6 +504,143 @@ bool MeshWriter::AddFeature(int32_t feature, int32_t layer,
     return m_featureLayer->CreateFeature(&oFeature) == OGRERR_NONE;
 }
 
+bool MeshWriter::WriteTable(const char *pszName, const std::vector<Column> &cols,
+                            size_t nRows)
+{
+    OGRLayer *poLayer = nullptr;
+    auto poDS = Create(pszName, poLayer);
+    return poDS && WriteColumns(poLayer, cols, static_cast<int64_t>(nRows)) &&
+           Close(std::move(poDS), pszName);
+}
+
+bool MeshWriter::WriteVertices(const std::vector<double> &x,
+                               const std::vector<double> &y,
+                               std::vector<double> &z, std::vector<double> &m,
+                               const std::vector<int8_t> *origin)
+{
+    std::vector<Column> cols{{"x", x}, {"y", y}};
+    for (auto *pCol : {&z, &m})
+    {
+        if (!pCol->empty())
+        {
+            pCol->resize(x.size(), std::numeric_limits<double>::quiet_NaN());
+            cols.push_back({pCol == &z ? "z" : "m", *pCol});
+        }
+    }
+    if (origin)
+        cols.push_back({"origin", *origin, Column::Origin});
+    if (!EQUAL(m_driver->GetDescription(), "CSV"))
+        return WriteTable("vertices", cols, x.size());
+    m_written.push_back(Path("vertices.csv"));
+    m_written.push_back(Path("vertices.csvt"));
+    m_tables["vertices"] = "vertices.csv";
+    return WriteExactCSV(Path("vertices.csv"), cols, x.size());
+}
+
+bool MeshWriter::WriteTriangles(const Mesh &mesh)
+{
+    std::vector<int32_t> v[3], c[2];
+    for (size_t i = 0; i < mesh.tri.size(); ++i)
+        v[i % 3].push_back(mesh.tri[i]);
+    for (size_t i = 0; i < mesh.constraint.size(); ++i)
+        c[i % 2].push_back(mesh.constraint[i]);
+    return WriteTable("triangles",
+                      {{"v0", v[0]},
+                       {"v1", v[1]},
+                       {"v2", v[2]},
+                       {"set_id", mesh.tri_set}},
+                      mesh.Triangles()) &&
+           WriteTable("constraints", {{"v0", c[0]}, {"v1", c[1]}},
+                      mesh.Constraints()) &&
+           WriteTable("edge_sources",
+                      {{"edge", mesh.src_edge},
+                       {"segment", mesh.src_segment},
+                       {"forward", mesh.src_forward, Column::Bool}},
+                      mesh.src_edge.size()) &&
+           WriteTable("set_features",
+                      {{"set_id", mesh.set_id}, {"feature", mesh.set_feature}},
+                      mesh.set_id.size());
+}
+
+bool MeshWriter::FinishRefined(const MeshDir &source, MeshTables &tables,
+                               const Refined &refined,
+                               const RefineOptions &options)
+{
+    // These hold no triangles, so they are the source's files.
+    for (const char *pszName : {"features", "segments", "edges", "paths"})
+    {
+        const auto it = source.tables.find(pszName);
+        if (it == source.tables.end())
+        {
+            CPLError(CE_Failure, CPLE_AppDefined, "%s has no table %s",
+                     source.dir.c_str(), pszName);
+            return false;
+        }
+        const std::string osFrom = CPLFormFilenameSafe(
+            source.dir.c_str(), it->second.c_str(), nullptr);
+        const std::string osTo = Path(std::string(pszName) + "." + m_ext);
+        m_written.push_back(osTo);
+        m_written.push_back(osTo + "t");
+        VSIStatBufL sStat;
+        if (CPLCopyFile(osTo.c_str(), osFrom.c_str()) != 0 ||
+            (EQUAL(m_driver->GetDescription(), "CSV") &&
+             VSIStatL((osFrom + "t").c_str(), &sStat) == 0 &&
+             CPLCopyFile((osTo + "t").c_str(), (osFrom + "t").c_str()) != 0))
+        {
+            CPLError(CE_Failure, CPLE_FileIO, "Cannot copy %s to %s",
+                     osFrom.c_str(), osTo.c_str());
+            return false;
+        }
+        m_tables[pszName] = std::string(pszName) + "." + m_ext;
+    }
+    std::vector<double> x(tables.pool.x), y(tables.pool.y);
+    x.insert(x.end(), refined.added_x.begin(), refined.added_x.end());
+    y.insert(y.end(), refined.added_y.begin(), refined.added_y.end());
+    std::vector<int8_t> origin(tables.n_input, 0);
+    origin.resize(tables.n_input + tables.n_crossings, 1);
+    origin.resize(x.size(), 2);
+    if (!WriteVertices(x, y, tables.pool.z, tables.pool.m, &origin) ||
+        !WriteTriangles(refined.mesh))
+        return false;
+
+    // The rest of the manifest still holds.
+    CPLJSONDocument oDoc;
+    if (!oDoc.LoadMemory(
+            source.manifest.Format(CPLJSONObject::PrettyFormat::Plain)))
+        return false;
+    auto oRoot = oDoc.GetRoot();
+    auto oCounts = oRoot.GetObj("counts");
+    auto count = [&oCounts](const char *pszName, int64_t n)
+    {
+        oCounts.Delete(pszName);
+        oCounts.Add(pszName, static_cast<GInt64>(n));
+    };
+    count("vertices", static_cast<int64_t>(x.size()));
+    count("added", static_cast<int64_t>(x.size() - tables.n_input -
+                                        tables.n_crossings));
+    for (const auto &c : TriangleCounts(refined.mesh))
+        count(c.first, c.second);
+    CPLJSONObject oRefine;
+    if (options.min_angle > 0)
+        oRefine.Add("min_angle", options.min_angle);
+    if (options.max_area > 0)
+        oRefine.Add("max_area", options.max_area);
+    if (options.min_length > 0)
+        oRefine.Add("min_length", options.min_length);
+    oRoot.Delete("refine");
+    oRoot.Add("refine", oRefine);
+    CPLJSONObject oTables;
+    for (const auto &kv : m_tables)
+        oTables.Add(kv.first, kv.second);
+    oRoot.Delete("tables");
+    oRoot.Add("tables", oTables);
+    m_written.push_back(Path(MANIFEST_NAME));
+    if (!oDoc.Save(Path(MANIFEST_NAME)))
+        return false;
+    m_open = false;
+    return true;
+}
+
 bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
                         const std::string &osRule, double dfSnap,
                         const OGRSpatialReference *poSRS)
@@ -499,15 +648,6 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     if (!Close(std::move(m_features), "features"))
         return false;
 
-    auto numeric = [this](const char *pszName, const std::vector<Column> &cols,
-                          size_t nRows)
-    {
-        OGRLayer *poLayer = nullptr;
-        auto poDS = Create(pszName, poLayer);
-        return poDS &&
-               WriteColumns(poLayer, cols, static_cast<int64_t>(nRows)) &&
-               Close(std::move(poDS), pszName);
-    };
     // Input vertices, then crossings, which have no z or m.
     const size_t nInput = p.x.size();
     const size_t nVertices = nInput + (poMesh ? poMesh->cross_x.size() : 0);
@@ -520,65 +660,18 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
         origin.assign(nInput, 0);
         origin.resize(nVertices, 1);
     }
-    std::vector<Column> vcols{{"x", x}, {"y", y}};
-    for (auto *pCol : {&z, &m})
-    {
-        if (!pCol->empty())
-        {
-            pCol->resize(nVertices, std::numeric_limits<double>::quiet_NaN());
-            vcols.push_back({pCol == &z ? "z" : "m", *pCol});
-        }
-    }
-    if (poMesh)
-        vcols.push_back({"origin", origin, Column::Origin});
-    if (EQUAL(m_driver->GetDescription(), "CSV"))
-    {
-        m_written.push_back(Path("vertices.csv"));
-        m_written.push_back(Path("vertices.csvt"));
-        if (!WriteExactCSV(Path("vertices.csv"), vcols, nVertices))
-            return false;
-        m_tables["vertices"] = "vertices.csv";
-    }
-    else if (!numeric("vertices", vcols, nVertices))
+    if (!WriteVertices(x, y, z, m, poMesh ? &origin : nullptr) ||
+        !WriteTable("segments",
+                    {{"s0", p.s0},
+                     {"s1", p.s1},
+                     {"path", p.seg_path},
+                     {"edge", p.seg_edge}},
+                    p.s0.size()) ||
+        !WriteTable("edges",
+                    {{"e0", p.e0}, {"e1", p.e1}, {"count", p.count}},
+                    p.e0.size()) ||
+        (poMesh && !WriteTriangles(*poMesh)))
         return false;
-    if (
-        !numeric("segments",
-                 {{"s0", p.s0},
-                  {"s1", p.s1},
-                  {"path", p.seg_path},
-                  {"edge", p.seg_edge}},
-                 p.s0.size()) ||
-        !numeric("edges",
-                 {{"e0", p.e0}, {"e1", p.e1}, {"count", p.count}},
-                 p.e0.size()))
-        return false;
-
-    if (poMesh)
-    {
-        std::vector<int32_t> v[3], c[2];
-        for (size_t i = 0; i < poMesh->tri.size(); ++i)
-            v[i % 3].push_back(poMesh->tri[i]);
-        for (size_t i = 0; i < poMesh->constraint.size(); ++i)
-            c[i % 2].push_back(poMesh->constraint[i]);
-        if (!numeric("triangles",
-                     {{"v0", v[0]},
-                      {"v1", v[1]},
-                      {"v2", v[2]},
-                      {"set_id", poMesh->tri_set}},
-                     poMesh->Triangles()) ||
-            !numeric("constraints", {{"v0", c[0]}, {"v1", c[1]}},
-                     poMesh->Constraints()) ||
-            !numeric("edge_sources",
-                     {{"edge", poMesh->src_edge},
-                      {"segment", poMesh->src_segment},
-                      {"forward", poMesh->src_forward, Column::Bool}},
-                     poMesh->src_edge.size()) ||
-            !numeric("set_features",
-                     {{"set_id", poMesh->set_id},
-                      {"feature", poMesh->set_feature}},
-                     poMesh->set_id.size()))
-            return false;
-    }
 
     // Paths have a string column, so they go feature by feature.
     {
@@ -672,14 +765,8 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
     if (poMesh)
     {
         count("crossings", static_cast<int64_t>(poMesh->cross_x.size()));
-        count("triangles", static_cast<int64_t>(poMesh->Triangles()));
-        count("uncovered_triangles",
-              std::count(poMesh->tri_set.begin(), poMesh->tri_set.end(), -1));
-        count("constraints", static_cast<int64_t>(poMesh->Constraints()));
-        count("edge_sources", static_cast<int64_t>(poMesh->src_edge.size()));
-        count("sets", poMesh->n_sets);
-        count("max_cover", poMesh->max_cover);
-        count("inconsistent_edges", poMesh->inconsistent_edges);
+        for (const auto &c : TriangleCounts(*poMesh))
+            count(c.first, c.second);
     }
     oRoot.Add("counts", oCounts);
     CPLJSONObject oTables, oRefs;
@@ -801,6 +888,97 @@ std::unique_ptr<GDALDataset> MeshDir::OpenTable(const std::string &osName) const
         return nullptr;
     }
     return poDS;
+}
+
+bool ReadMeshTables(const MeshDir &dir, MeshTables &out)
+{
+    std::vector<std::vector<double>> v;
+    std::vector<std::vector<int64_t>> t, c, e, s, p;
+    std::vector<const char *> coordinates{"x", "y"};
+    auto poPaths = dir.OpenTable("paths");
+    {
+        auto poDS = dir.OpenTable("vertices");
+        if (!poDS || !poPaths)
+            return false;
+        for (const char *pszName : {"z", "m"})
+            if (poDS->GetLayer(0)->GetLayerDefn()->GetFieldIndex(pszName) >= 0)
+                coordinates.push_back(pszName);
+    }
+    if (!ReadColumns(dir, "vertices", coordinates, v) ||
+        !ReadColumns(dir, "triangles", {"v0", "v1", "v2", "set_id"}, t) ||
+        !ReadColumns(dir, "constraints", {"v0", "v1"}, c) ||
+        !ReadColumns(dir, "edge_sources", {"edge", "segment", "forward"}, e) ||
+        !ReadColumns(dir, "segments", {"s0", "s1", "path"}, s) ||
+        !ReadColumns(dir, "paths", {"feature", "n", "start"}, p))
+        return false;
+
+    const size_t nv = v[0].size();
+    Pool &pool = out.pool;
+    Mesh &mesh = out.mesh;
+    pool.x = std::move(v[0]);
+    pool.y = std::move(v[1]);
+    for (size_t i = 2; i < v.size(); ++i)
+        (EQUAL(coordinates[i], "z") ? pool.z : pool.m) = std::move(v[i]);
+    const auto oCounts = dir.manifest.GetObj("counts");
+    const auto nCrossings = oCounts.GetLong("crossings", 0),
+               nAdded = oCounts.GetLong("added", 0);
+    bool ok = nCrossings >= 0 && nAdded >= 0 &&
+              nCrossings + nAdded <= static_cast<GInt64>(nv);
+    if (ok)
+    {
+        out.n_crossings = static_cast<size_t>(nCrossings);
+        out.n_input = nv - out.n_crossings - static_cast<size_t>(nAdded);
+    }
+    // Copies references, which must be to one of n rows.
+    auto refer = [&ok](const std::vector<int64_t> &from, size_t n)
+    {
+        for (int64_t i : from)
+            ok = ok && i >= 0 && i < static_cast<int64_t>(n);
+        return std::vector<int32_t>(from.begin(), from.end());
+    };
+    pool.s0 = refer(s[0], nv);
+    pool.s1 = refer(s[1], nv);
+    pool.seg_path = refer(s[2], p[0].size());
+    pool.path_feature.assign(p[0].begin(), p[0].end());
+    pool.path_n.assign(p[1].begin(), p[1].end());
+    pool.path_start = refer(p[2], nv);
+    CPLErrorReset();
+    for (auto &&poFeature : *poPaths->GetLayer(0))
+    {
+        const std::string osRole = poFeature->GetFieldAsString("role");
+        pool.path_role.push_back(osRole == "shell"  ? Role::Shell
+                                 : osRole == "hole" ? Role::Hole
+                                 : osRole == "line" ? Role::Line
+                                                    : Role::Point);
+    }
+    ok = ok && pool.path_role.size() == pool.path_n.size();
+    for (size_t i = 0; i < t[0].size() && ok; ++i)
+        for (size_t k = 0; k < 3; ++k)
+        {
+            ok = ok && t[k][i] >= 0 && t[k][i] < static_cast<int64_t>(nv);
+            mesh.tri.push_back(static_cast<int32_t>(t[k][i]));
+        }
+    mesh.tri_set.assign(t[3].begin(), t[3].end());
+    for (size_t i = 0; i < c[0].size(); ++i)
+    {
+        ok = ok && c[0][i] >= 0 && c[0][i] < c[1][i] &&
+             c[1][i] < static_cast<int64_t>(nv);
+        mesh.constraint.push_back(static_cast<int32_t>(c[0][i]));
+        mesh.constraint.push_back(static_cast<int32_t>(c[1][i]));
+    }
+    mesh.src_edge = refer(e[0], c[0].size());
+    ok = ok && std::is_sorted(mesh.src_edge.begin(), mesh.src_edge.end());
+    mesh.src_segment = refer(e[1], s[0].size());
+    mesh.src_forward.assign(e[2].begin(), e[2].end());
+    const std::string osRule = dir.manifest.GetString("fill_rule");
+    out.rule = osRule == "evenodd"    ? FillRule::EvenOdd
+               : osRule == "positive" ? FillRule::Positive
+                                      : FillRule::NonZero;
+    if (!ok && CPLGetLastErrorType() != CE_Failure)
+        CPLError(CE_Failure, CPLE_AppDefined,
+                 "%s has broken tables. Try: gdal driver mesh info --check",
+                 dir.dir.c_str());
+    return ok && CPLGetLastErrorType() != CE_Failure;
 }
 
 std::unique_ptr<GDALDataset> MeshDir::OpenVerticesAsPoints() const

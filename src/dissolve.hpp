@@ -1,6 +1,7 @@
 // dissolve.hpp: groups of triangles back to polygons, by walking the mesh and
-// not by computing geometry. C++17, no GDAL. Rings keep every mesh vertex on
-// them, so that polygons on either side of a boundary have the same ones.
+// not by computing geometry. C++17, no GDAL. Rings keep every vertex on them
+// that came from the input or a crossing, so that polygons on either side of a
+// boundary have the same ones.
 #ifndef GDAL_MESH_DISSOLVE_HPP
 #define GDAL_MESH_DISSOLVE_HPP
 
@@ -20,13 +21,16 @@ using Rings = std::vector<Ring>;    // the shell, then holes
 class Dissolver
 {
   public:
-    // tri holds 3 vertices per triangle, all counter-clockwise. Throws
+    // tri holds 3 vertices per triangle, all counter-clockwise. Vertices from
+    // nKeep on were added by refining, and are left out of rings: they only
+    // cut a side in two, so rings are as before. Throws
     // std::runtime_error when triangles do not fit edge to edge.
     Dissolver(const std::vector<double> &x, const std::vector<double> &y,
-              const std::vector<int32_t> &tri)
+              const std::vector<int32_t> &tri,
+              size_t nKeep = std::numeric_limits<size_t>::max())
         : m_x(x), m_y(y), m_tri(tri), m_twin(tri.size(), -1),
           m_state(tri.size() / 3, 0), m_done(tri.size(), false),
-          m_position(x.size(), -1)
+          m_position(x.size(), -1), m_nKeep(nKeep)
     {
         // Half-edge h runs from the vertex at h to that at Next(h).
         PairIndex index;
@@ -86,6 +90,13 @@ class Dissolver
             for (size_t t : part)
                 for (size_t h = 3 * t; h < 3 * t + 3; ++h)
                     m_done[h] = false;
+            for (Ring &ring : rings)
+                ring.erase(std::remove_if(ring.begin(), ring.end(),
+                                          [this](int32_t v) {
+                                              return static_cast<size_t>(v) >=
+                                                     m_nKeep;
+                                          }),
+                           ring.end());
             ShellFirst(rings);
             out.push_back(std::move(rings));
         }
@@ -169,6 +180,7 @@ class Dissolver
     std::vector<int8_t> m_state;      // 1: in the group, 2: and in a part
     std::vector<bool> m_done;         // half-edges traced
     std::vector<int32_t> m_position;  // of a vertex on the path, or -1
+    size_t m_nKeep;
 };
 
 }  // namespace gdalmesh

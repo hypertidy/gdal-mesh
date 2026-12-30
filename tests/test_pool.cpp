@@ -1,5 +1,6 @@
 // The worker without GDAL.
 #include "dissolve.hpp"
+#include "refine.hpp"
 #include "triangulate.hpp"
 
 #include <cstdio>
@@ -120,6 +121,99 @@ static void SnapRandom(std::mt19937_64 &random, int64_t size)
     CHECK(crossing == 0);
     CHECK(turned == 0);
     CHECK(m.inconsistent_edges == 0);
+}
+
+// Area by covering features.
+static std::map<std::vector<int32_t>, double>
+SetAreas(const std::vector<double> &x, const std::vector<double> &y, const Mesh &m)
+{
+    std::map<int32_t, std::vector<int32_t>> sets;
+    for (size_t i = 0; i < m.set_id.size(); ++i)
+        sets[m.set_id[i]].push_back(m.set_feature[i]);
+    std::map<std::vector<int32_t>, double> out;
+    for (size_t t = 0; t < m.Triangles(); ++t)
+    {
+        const auto a = size_t(m.tri[3 * t]), b = size_t(m.tri[3 * t + 1]),
+                   c = size_t(m.tri[3 * t + 2]);
+        out[sets[m.tri_set[t]]] += ((x[b] - x[a]) * (y[c] - y[a]) -
+                                    (x[c] - x[a]) * (y[b] - y[a])) / 2;
+    }
+    return out;
+}
+
+// Random overlapping polygons, one with a hole, and an enclosed gap: refining
+// keeps the area of every set and leaves only angles that the input has.
+static void RefineRandom(std::mt19937_64 &random, double maxArea)
+{
+    std::uniform_real_distribution<double> u(0, 10);
+    PoolBuilder b;
+    Square(b, 0, 0, Role::Shell, 0, 0, 10);
+    Square(b, 0, 0, Role::Hole, 4, 4, 2);
+    for (int f = 1; f < 5; ++f)
+    {
+        double x[4], y[4];
+        for (int i = 0; i < 3; ++i)
+        {
+            x[i] = u(random);
+            y[i] = u(random);
+        }
+        x[3] = x[0];
+        y[3] = y[0];
+        b.AddPath(f, 0, 0, Role::Shell, x, y, nullptr, nullptr, 4);
+    }
+    const Pool &p = b.Get();
+    const Mesh m = Triangulate(p, FillRule::NonZero);
+    std::vector<double> x(p.x), y(p.y);
+    x.insert(x.end(), m.cross_x.begin(), m.cross_x.end());
+    y.insert(y.end(), m.cross_y.begin(), m.cross_y.end());
+    RefineOptions o;
+    o.max_area = maxArea;
+    o.min_length = 1e-6;
+    o.max_added = 1000000;
+    const Refined r = Refine(p, x, y, m, FillRule::NonZero, o);
+    const auto before = SetAreas(x, y, m);
+    const size_t nOld = x.size();
+    x.insert(x.end(), r.added_x.begin(), r.added_x.end());
+    y.insert(y.end(), r.added_y.begin(), r.added_y.end());
+    const auto after = SetAreas(x, y, r.mesh);
+    CHECK(!r.stopped && r.mesh.inconsistent_edges == 0 && r.large == 0);
+    CHECK(before.size() == after.size());
+    for (const auto &kv : before)
+        CHECK(after.count(kv.first) &&
+              std::fabs(after.at(kv.first) - kv.second) < 1e-10);
+    int64_t turned = 0;
+    for (size_t t = 0; t < r.mesh.Triangles(); ++t)
+    {
+        const auto i = size_t(r.mesh.tri[3 * t]), j = size_t(r.mesh.tri[3 * t + 1]),
+                   k = size_t(r.mesh.tri[3 * t + 2]);
+        turned += predicates::orient2d(x[i], y[i], x[j], y[j], x[k], y[k]) <= 0;
+    }
+    CHECK(turned == 0);
+    // Rings of every set are as they were, from another vertex perhaps.
+    auto rings = [&](const Mesh &mesh)
+    {
+        Dissolver d(x, y, mesh.tri, nOld);
+        std::map<std::vector<int32_t>, std::set<Ring>> out;
+        for (int32_t s = 0; s < int32_t(mesh.n_sets); ++s)
+        {
+            std::vector<int32_t> group, key;
+            for (size_t t = 0; t < mesh.Triangles(); ++t)
+                if (mesh.tri_set[t] == s)
+                    group.push_back(int32_t(t));
+            for (size_t i = 0; i < mesh.set_id.size(); ++i)
+                if (mesh.set_id[i] == s)
+                    key.push_back(mesh.set_feature[i]);
+            for (const Rings &rs : d.Polygons(group))
+                for (Ring q : rs)
+                {
+                    std::rotate(q.begin(), std::min_element(q.begin(), q.end()),
+                                q.end());
+                    out[key].insert(q);
+                }
+        }
+        return out;
+    };
+    CHECK(rings(m) == rings(r.mesh));
 }
 
 static double Area(const Ring &r, const std::vector<double> &x,
@@ -401,6 +495,33 @@ int main()
             thrown = true;
         }
         CHECK(thrown);
+    }
+    {
+        // A thin triangle keeps its input angle, and gets nothing sharper
+        // elsewhere. A limit on area alone is met too.
+        PoolBuilder b;
+        const double x[] = {0, 100, 100, 0}, y[] = {0, 0, 1, 0};
+        b.AddPath(0, 0, 0, Role::Shell, x, y, nullptr, nullptr, 4);
+        const Pool &p = b.Get();
+        const Mesh m = Triangulate(p, FillRule::NonZero);
+        RefineOptions o;
+        o.min_length = 1e-3;
+        o.max_added = 100000;
+        const Refined r = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        CHECK(r.sharp == 1 && r.sharp_input == 1);
+        CHECK(r.smallest_angle >= 20);
+        o.min_angle = 0;
+        o.max_area = 0.5;
+        const Refined q = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        CHECK(q.large == 0 && q.mesh.Triangles() >= 100);
+        o.max_added = 5;
+        const Refined s = Refine(p, p.x, p.y, m, FillRule::NonZero, o);
+        CHECK(s.stopped && s.added_x.size() == 5);
+    }
+    {
+        std::mt19937_64 random(3);
+        for (int i = 0; i < 60; ++i)
+            RefineRandom(random, i % 3 ? 0.0 : 0.05);
     }
     std::puts(failures ? "FAILED" : "pool OK");
     return failures != 0;

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "pool.hpp"
+#include "refine.hpp"
 #include "triangulate.hpp"
 
 #include "cpl_json.h"
@@ -21,6 +22,10 @@ namespace gdalmesh
 
 constexpr const char *FORMAT_VERSION = "0.1.0-draft";
 constexpr const char *MANIFEST_NAME = "manifest.json";
+
+struct Column;
+struct MeshDir;
+struct MeshTables;
 
 // Writes tables, each with an OGR driver, into one directory.
 class MeshWriter
@@ -51,7 +56,20 @@ class MeshWriter
                 const std::string &osRule, double dfSnap,
                 const OGRSpatialReference *poSRS);
 
+    // Instead of StartFeatures() to Finish(): the refined triangles of
+    // source, whose other tables are copied. The table format must be the
+    // same as there. tables is source's, and its z and m are filled up.
+    bool FinishRefined(const MeshDir &source, MeshTables &tables,
+                       const Refined &refined, const RefineOptions &options);
+
   private:
+    bool WriteTable(const char *pszName, const std::vector<Column> &cols,
+                    size_t nRows);
+    bool WriteVertices(const std::vector<double> &x,
+                       const std::vector<double> &y, std::vector<double> &z,
+                       std::vector<double> &m,
+                       const std::vector<int8_t> *origin);
+    bool WriteTriangles(const Mesh &mesh);
     std::string Path(const std::string &osFile) const;
     std::unique_ptr<GDALDataset> Create(const char *pszName, OGRLayer *&poLayer);
     bool Close(std::unique_ptr<GDALDataset> poDS, const char *pszName);
@@ -85,6 +103,19 @@ struct MeshDir
     // columns still there as fields.
     std::unique_ptr<GDALDataset> OpenVerticesAsPoints() const;
 };
+
+// The tables of the triangles form that refining needs. Vertices are the
+// input's, then crossings, then those added before.
+struct MeshTables
+{
+    Pool pool;  // without edges, path parts and counts
+    Mesh mesh;  // without sets; tri_set is -1 where nothing covers
+    FillRule rule = FillRule::NonZero;
+    size_t n_input = 0, n_crossings = 0;
+};
+
+// False when a table cannot be read, or refers to rows that do not exist.
+bool ReadMeshTables(const MeshDir &dir, MeshTables &out);
 
 // True if osPath is a directory whose manifest says it is a mesh.
 bool IsMeshDirectory(const std::string &osPath);
@@ -151,6 +182,7 @@ GDALAlgorithm *NewCreateAlgorithm();
 GDALAlgorithm *NewDissolveAlgorithm();
 GDALAlgorithm *NewExportAlgorithm();
 GDALAlgorithm *NewInfoAlgorithm();
+GDALAlgorithm *NewRefineAlgorithm();
 
 }  // namespace gdalmesh
 

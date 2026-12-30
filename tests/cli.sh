@@ -201,6 +201,47 @@ if $D "$W/tri.mesh" "$W/x.geojson" --field nope 2>/dev/null; then fail "no such 
 if $D "$W/tri.mesh" "$W/x.geojson" --field size --by set 2>/dev/null; then fail "--by and --field"; fi
 [ ! -e "$W/x.geojson" ] || fail "a failed dissolve left a file"
 
+# Refined: the same sets, and dissolved the same polygons as before.
+R="gdal driver mesh refine -q"
+$R "$W/tri.mesh" "$W/fine.mesh" --max-area 0.1
+gdal driver mesh info --check "$W/fine.mesh" > "$W/fine.json"
+for want in '"sets": *6' '"max_cover": *2' '"ok": *true' '"max_area": *0.1' \
+    '"min_angle": *20' '"crossings": *[1-9]' '"added": *[1-9]'; do
+    has "$W/fine.json" "$want"; done
+ogrinfo -ro -al "$W/fine.mesh" vertices > "$W/finev.txt"
+has "$W/finev.txt" 'origin (String) = added'
+# Rings may start elsewhere, so of coordinates only the number is compared.
+for m in tri fine; do
+    $D "$W/$m.mesh" "$W/$m.geojson" --by feature
+    ogrinfo -ro -al -so "$W/$m.geojson" | grep -E 'Count|Extent' > "$W/$m.txt"
+    ogrinfo -ro -q "$W/$m.geojson" -sql "SELECT layer, source_fid, \
+        CAST(OGR_GEOM_AREA AS numeric(20,9)) AS area FROM dissolved" |
+        sed "/POLYGON/s/[^,]//g" >> "$W/$m.txt"
+done
+[ "$(grep -c 'area (Real) = [1-9]' "$W/tri.txt")" = 4 ] || fail "no areas in $W/tri.txt"
+cmp "$W/tri.txt" "$W/fine.txt" || fail "refining changed the polygons"
+# Again, on a snapped mesh, and with input vertices that keep their rows.
+$R "$W/fine.mesh" "$W/finer.mesh" --max-area 0.02 --min-angle 25
+gdal driver mesh info --check "$W/finer.mesh" > /dev/null
+$R "$W/snap.mesh" "$W/snapfine.mesh"
+gdal driver mesh info --check "$W/snapfine.mesh" > "$W/snapfine.json"
+has "$W/snapfine.json" '"snap": *0.001'
+if [ "$F" = CSV ]; then
+    n=$(grep -c input "$W/tri.mesh/vertices.csv")
+    head -"$n" "$W/tri.mesh/vertices.csv" > "$W/v1.csv"
+    head -"$n" "$W/fine.mesh/vertices.csv" | cmp - "$W/v1.csv" || fail "input vertices changed"
+fi
+# Refusals leave nothing behind.
+if $R "$W/tri.mesh" "$W/x.mesh" --min-angle 0 2>/dev/null; then fail "nothing to refine"; fi
+if $R "$W/tri.mesh" "$W/x.mesh" --max-area 1e-3 --max-added 10 2> "$W/many.err"; then
+    fail "--max-added"; fi
+has "$W/many.err" 'min-length'
+if $R "$W/o.mesh" "$W/x.mesh" 2>/dev/null; then fail "refined a pool"; fi
+if $R "$W/tri.mesh" "$W/tri.mesh" --overwrite 2>/dev/null; then fail "refined in place"; fi
+if $R "$W/tri.mesh" "$W/fine.mesh" 2>/dev/null; then fail "refine overwrote"; fi
+[ ! -e "$W/x.mesh" ] || fail "a failed refine left $W/x.mesh"
+gdal driver mesh info --check "$W/tri.mesh" > /dev/null
+
 # No features at all.
 echo '{"type":"FeatureCollection","features":[]}' > "$W/none.geojson"
 gdal driver mesh create "$W/none.geojson" "$W/none.mesh" --table-format "$F"
@@ -209,4 +250,6 @@ ogrinfo -ro -al "$W/none.mesh" vertices > /dev/null
 $T "$W/none.geojson" "$W/none2.mesh"
 gdal driver mesh info --check "$W/none2.mesh" > /dev/null
 $D "$W/none2.mesh" "$W/none.csv"
+$R "$W/none2.mesh" "$W/none3.mesh"
+gdal driver mesh info --check "$W/none3.mesh" > /dev/null
 echo "cli $F OK"

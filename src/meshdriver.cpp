@@ -75,6 +75,8 @@ GDALAlgorithm *InstantiateAlgorithm(const std::vector<std::string> &aosPath)
 #endif
     if (aosPath[0] == "info")
         return gdalmesh::NewInfoAlgorithm();
+    if (aosPath[0] == "refine")
+        return gdalmesh::NewRefineAlgorithm();
     return nullptr;
 }
 
@@ -108,5 +110,6 @@ void GDALRegisterMe()
     poDriver->DeclareAlgorithm({"export"});
 #endif
     poDriver->DeclareAlgorithm({"info"});
+    poDriver->DeclareAlgorithm({"refine"});
     GetGDALDriverManager()->RegisterDriver(poDriver);
 }

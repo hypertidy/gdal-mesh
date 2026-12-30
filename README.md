@@ -24,6 +24,9 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 - `create --snap STEP`: rounds vertices, and crossings when triangulating, to a
   square grid, in the units of the CRS. Triangulation cannot fail on edges
   that nearly coincide then. See "Snapping" below.
+- `gdal driver mesh refine`: adds vertices to a triangulated mesh, until no
+  triangle is too sharp (`--min-angle`) or too large (`--max-area`). See
+  "Refine" below.
 - `gdal driver mesh dissolve`: the triangles merged back into polygons, in any
   format that OGR writes. With `create --triangulate` before it, that is an
   overlay of any number of layers. See "Dissolve" below.
@@ -40,6 +43,7 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 ```sh
 gdal driver mesh create polygons.gpkg polygons.mesh
 gdal driver mesh create soil.gpkg field.gpkg overlay.mesh --triangulate
+gdal driver mesh refine overlay.mesh fine.mesh --max-area 1000
 gdal driver mesh dissolve overlay.mesh overlay.gpkg
 gdal driver mesh export overlay.mesh overlay.arrow
 gdal driver mesh info --check polygons.mesh
@@ -72,7 +76,7 @@ One output feature, a multipolygon, for each:
 - value of a field (`--field NAME`), with `n_features`, the number merged.
 
 Nothing is computed on coordinates: rings are walked along the mesh, and keep
-every vertex on them. So polygons on either side of a boundary have the same
+every vertex on them, except those that `refine` added. So polygons on either side of a boundary have the same
 vertices, and the sets make a valid coverage.
 
 - When a set has several features of one layer, that layer's fields are null
@@ -82,6 +86,31 @@ vertices, and the sets make a valid coverage.
 - `--by feature` and `--field` keep a row, without geometry, for a feature that
   covers nothing, such as a line or a polygon that `--snap` collapsed.
 - Enclosed gaps are not written. The polygons are 2D.
+
+## Refine
+
+`refine IN OUT` writes a new mesh with the same features, sets and input
+vertices, and more triangles. The method is Ruppert's Delaunay refinement, from
+the CDT library.
+
+- `--min-angle` (default 20 degrees, at most 33, 0 for no limit) and
+  `--max-area` (square units of the CRS, no default) apply to the triangles
+  that a feature covers. Enclosed gaps are left alone, but for cuts in their
+  sides.
+- Input vertices and crossings keep their rows and places. Input edges are only
+  cut, at points on them, rounded to doubles. `dissolve` leaves those points
+  out again, so it gives the same polygons as before.
+- A corner of the input that is sharper than the limit stays. Edges of
+  different layers that almost coincide make many of those, and beside them
+  some triangles stay too sharp as well: about 0.1% of all triangles on two
+  overlays of buffers. A warning gives the number.
+- Such corners can also be cut without end, so sides shorter than
+  `--min-length` are not cut. The default is 1e-7 of the longer side of the
+  extent. `--max-added` (default 10 million) is an error, not a limit to aim
+  for.
+- An angle of 30 costs much more than 20: `inlandwaters` goes from 42,000
+  triangles to 118,000 with 20, and to 344,000 with 30.
+- Added vertices have no z or m, and are not on the `--snap` grid.
 
 ## Export
 
@@ -137,7 +166,7 @@ vertices, and no vertex is within half a step of an edge that it is not on.
   case. No mesh is written then. polymer has the same limit.
 - `--triangulate` needs polygons. Lines in the input become constraints but
   are not covered area; points become vertices.
-- Crossing vertices have no z or m.
+- Crossings, and vertices added by `refine`, have no z or m.
 - Everything is held in memory. 360,000 squares make 720,000 triangles in
   about 6 s and 600 MB, or 7.6 s with `--snap`.
 
@@ -183,6 +212,7 @@ sets of each overlay, differ from GEOS's by at most 1e-15 of the total area.
 - `src/pool.hpp`: the worker. Coordinates in, tables out; no GDAL.
 - `src/snap.hpp`: snap rounding; no GDAL. Needs `__int128`, so GCC or Clang.
 - `src/triangulate.hpp`: the pool to labelled triangles; no GDAL.
+- `src/refine.hpp`: more vertices for better triangles; no GDAL.
 - `src/dissolve.hpp`: triangles to polygons; no GDAL.
 - `third_party/`: the CDT library and polymer's `overlay.hpp`.
 - `src/meshio.*`: the directory, its tables and manifest.
@@ -192,7 +222,8 @@ sets of each overlay, differ from GEOS's by at most 1e-15 of the total area.
 
 - Perhaps exact crossings from [laridae](https://github.com/hypertidy/laridae),
   for overlays that must not move a vertex.
-- `refine`.
+- z for added vertices, interpolated in the triangle or along the edge that
+  they are on.
 
 ## Provenance
 

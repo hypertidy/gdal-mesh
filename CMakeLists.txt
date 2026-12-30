@@ -12,7 +12,8 @@ add_library(gdal_MESH MODULE
   src/meshio.cpp
   src/meshalg_create.cpp
   src/meshalg_dissolve.cpp
-  src/meshalg_info.cpp)
+  src/meshalg_info.cpp
+  src/meshalg_refine.cpp)
 set_target_properties(gdal_MESH PROPERTIES PREFIX "")
 target_link_libraries(gdal_MESH PRIVATE GDAL::GDAL)
 target_include_directories(gdal_MESH SYSTEM PRIVATE third_party)
