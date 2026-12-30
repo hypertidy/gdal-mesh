@@ -209,10 +209,10 @@ The tables hold plain integer indices because those survive every step tried:
 Parquet, Arrow IPC, and OGR in both directions. The storage of the draft
 [`geoarrow.triangles`](https://mdsumner.github.io/trianglewins/dev-drafts/geoarrow-triangles-proposal/)
 type, a dictionary nested in a fixed-size list, does not: pyarrow 24 will not
-write it to Parquet, and OGR cannot read it from Arrow IPC. So that type is
-planned as an export from the triangle form. The two hold the same thing: the
-dictionary is `vertices`, and its indices are the columns of `triangles`,
-renumbered by first appearance.
+write it to Parquet, and OGR cannot read it from Arrow IPC. So `gdal
+driver mesh export` writes that type to a file of its own, from the triangles
+form. The dictionary is `vertices`, and its indices are the columns of
+`triangles`, renumbered by first appearance.
 
 ## Open questions
 

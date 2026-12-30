@@ -88,7 +88,66 @@ struct MeshDir
 // True if osPath is a directory whose manifest says it is a mesh.
 bool IsMeshDirectory(const std::string &osPath);
 
+// Reads columns of a table as T, in row order. False on a missing column, a
+// read error, or a null, other than in triangles.set_id, read as -1, and in
+// vertices.z and m, read as NaN.
+template <class T>
+bool ReadColumns(const MeshDir &mesh, const char *pszTable,
+                 const std::vector<const char *> &names,
+                 std::vector<std::vector<T>> &out)
+{
+    auto poDS = mesh.OpenTable(pszTable);
+    if (!poDS)
+        return false;
+    auto poLayer = poDS->GetLayer(0);
+    std::vector<int> idx;
+    for (const char *pszName : names)
+    {
+        idx.push_back(poLayer->GetLayerDefn()->GetFieldIndex(pszName));
+        if (idx.back() < 0)
+        {
+            CPLError(CE_Failure, CPLE_AppDefined, "Table %s has no column %s",
+                     pszTable, pszName);
+            return false;
+        }
+    }
+    out.assign(names.size(), {});
+    CPLErrorReset();
+    for (auto &&poFeature : poLayer)
+    {
+        for (size_t i = 0; i < idx.size(); ++i)
+        {
+            if (!poFeature->IsFieldSetAndNotNull(idx[i]))
+            {
+                if constexpr (std::is_same_v<T, double>)
+                {
+                    if (EQUAL(pszTable, "vertices") &&
+                        (EQUAL(names[i], "z") || EQUAL(names[i], "m")))
+                    {
+                        out[i].push_back(std::numeric_limits<T>::quiet_NaN());
+                        continue;
+                    }
+                }
+                if (EQUAL(names[i], "set_id") && EQUAL(pszTable, "triangles"))
+                {
+                    out[i].push_back(-1);
+                    continue;
+                }
+                CPLError(CE_Failure, CPLE_AppDefined, "Table %s: null in %s",
+                         pszTable, names[i]);
+                return false;
+            }
+            if constexpr (std::is_same_v<T, double>)
+                out[i].push_back(poFeature->GetFieldAsDouble(idx[i]));
+            else
+                out[i].push_back(poFeature->GetFieldAsInteger64(idx[i]));
+        }
+    }
+    return CPLGetLastErrorType() != CE_Failure;
+}
+
 GDALAlgorithm *NewCreateAlgorithm();
+GDALAlgorithm *NewExportAlgorithm();
 GDALAlgorithm *NewInfoAlgorithm();
 
 }  // namespace gdalmesh

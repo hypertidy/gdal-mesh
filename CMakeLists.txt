@@ -16,6 +16,20 @@ set_target_properties(gdal_MESH PROPERTIES PREFIX "")
 target_link_libraries(gdal_MESH PRIVATE GDAL::GDAL)
 target_include_directories(gdal_MESH SYSTEM PRIVATE third_party)
 
+# export writes Arrow and Parquet itself, since OGR cannot write the type. The
+# libraries must be the ones that GDAL uses.
+find_package(Arrow CONFIG QUIET)
+find_package(Parquet CONFIG QUIET)
+option(GDAL_MESH_ARROW "Build the export command" ON)
+if(GDAL_MESH_ARROW AND Arrow_FOUND AND Parquet_FOUND)
+  target_sources(gdal_MESH PRIVATE src/meshalg_export.cpp)
+  target_compile_definitions(gdal_MESH PRIVATE MESH_HAVE_ARROW)
+  target_link_libraries(gdal_MESH PRIVATE Arrow::arrow_shared
+                                          Parquet::parquet_shared)
+else()
+  message(STATUS "Arrow C++ or Parquet not used: no export command")
+endif()
+
 # The worker on its own, without GDAL.
 add_executable(test_pool tests/test_pool.cpp)
 target_include_directories(test_pool PRIVATE src)
@@ -48,3 +62,16 @@ foreach(fmt CSV Parquet Arrow)
             ${CMAKE_CURRENT_BINARY_DIR}/test-${fmt} ${fmt})
   set_tests_properties(cli-${fmt} PROPERTIES SKIP_RETURN_CODE 77)
 endforeach()
+
+# What export writes, read back with pyarrow.
+if(GDAL_MESH_ARROW AND Arrow_FOUND AND Parquet_FOUND)
+  find_program(GDAL_MESH_PYTHON python3)
+  if(GDAL_MESH_PYTHON)
+    add_test(NAME export
+      COMMAND ${CMAKE_COMMAND} -E env
+              "GDAL_DRIVER_PATH=$<TARGET_FILE_DIR:gdal_MESH>:${GDAL_OWN_PLUGIN_DIR}"
+              ${GDAL_MESH_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tests/export.py
+              ${CMAKE_CURRENT_BINARY_DIR}/test-export)
+    set_tests_properties(export PROPERTIES SKIP_RETURN_CODE 77)
+  endif()
+endif()

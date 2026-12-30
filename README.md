@@ -24,6 +24,8 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 - `create --snap STEP`: rounds vertices, and crossings when triangulating, to a
   square grid, in the units of the CRS. Triangulation cannot fail on edges
   that nearly coincide then. See "Snapping" below.
+- `gdal driver mesh export`: the triangles as one `geoarrow.triangles` column,
+  the draft GeoArrow type, in an Arrow or Parquet file. See "Export" below.
 - `gdal driver mesh info`: the manifest as JSON, with counts of vertices,
   edges and shared edges. `--check` reads the tables and tests every rule of
   the format, and fails when one is broken.
@@ -35,6 +37,7 @@ Status: working draft. The format ([FORMAT.md](FORMAT.md)) will change.
 ```sh
 gdal driver mesh create polygons.gpkg polygons.mesh
 gdal driver mesh create soil.gpkg field.gpkg overlay.mesh --triangulate
+gdal driver mesh export overlay.mesh overlay.arrow
 gdal driver mesh info --check polygons.mesh
 ogrinfo polygons.mesh
 ```
@@ -51,6 +54,31 @@ ogrinfo -ro -q -dialect SQLITE polygons.mesh -sql "
 ```
 
 `MATERIALIZED` matters: without it SQLite rescans the files for every row.
+
+## Export
+
+`export` takes the form from the ending of the output: `.arrow` (IPC file),
+`.arrows` (IPC stream) or `.parquet`. The columns, one row per triangle:
+
+| column | type | |
+|---|---|---|
+| triangles | `FixedSizeList<Dictionary<int32, Struct<x, y>>>[3]` | the vertices are the dictionary, sent once |
+| set_id | int32 | null where nothing covers the triangle |
+| features | `List<int32>` | the features covering it, by row number in the mesh's `features` table |
+| constrained | `FixedSizeList<bool>[3]` | whether side k, from vertex k to the next, lies on the input |
+
+- Parquet cannot hold a dictionary in a list, so there each vertex is written
+  out (`FixedSizeList<Struct<x, y>>[3]`), as the proposal says. Matching equal
+  coordinates in order gives back the same vertex numbers.
+- Vertices are numbered by first appearance in the triangles, which differs
+  from the mesh. Vertices of no triangle, `origin`, the paths and the feature
+  attributes are left out: the mesh directory stays the complete form.
+- z and m go in the coordinates when the mesh has them, with NaN for vertices
+  that have none, such as crossings.
+- The field's metadata has the CRS as PROJJSON, and `vertex_identity`.
+- pyarrow and R's arrow and nanoarrow read all of it as plain nested columns.
+  GDAL reads the Parquet file with the triangles as JSON text, and skips that
+  column in the Arrow file. No released reader knows the type yet.
 
 ## Snapping
 
@@ -87,7 +115,10 @@ vertices, and no vertex is within half a step of an edge that it is not on.
 
 ## Build
 
-Needs GDAL 3.12 or later and GCC or Clang with C++17.
+Needs GDAL 3.12 or later and GCC or Clang with C++17. The `export` command is
+built when CMake finds Arrow C++ and Parquet (`libarrow-dev` and
+`libparquet-dev`); they must be the versions that GDAL itself uses, and recent
+ones need C++20. `-DGDAL_MESH_ARROW=OFF` leaves it out.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -123,7 +154,7 @@ Two scripts compare with R packages, so `ctest` does not run them:
 
 - Perhaps exact crossings from [laridae](https://github.com/hypertidy/laridae),
   for overlays that must not move a vertex.
-- `refine`, `dissolve`, and `export` to `geoarrow.triangles`.
+- `refine` and `dissolve`.
 
 ## Provenance
 

@@ -24,7 +24,7 @@ jobs:
         with:
           environment-name: mesh
           create-args: >-
-            libgdal-core=${{ matrix.gdal }} libgdal-arrow-parquet=${{ matrix.gdal }} cmake ninja cxx-compiler
+            libgdal-core=${{ matrix.gdal }} libgdal-arrow-parquet=${{ matrix.gdal }} libarrow libparquet pyarrow numpy cmake ninja cxx-compiler
       - run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
       - run: cmake --build build
       - run: ctest --test-dir build --output-on-failure

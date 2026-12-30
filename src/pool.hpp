@@ -58,6 +58,22 @@ class PairIndex
         return m_slots[s];
     }
 
+    // Id of (a, b), or -1.
+    int32_t Find(uint64_t a, uint64_t b) const
+    {
+        if (m_slots.empty())
+            return -1;
+        const size_t mask = m_slots.size() - 1;
+        size_t s = Hash(a, b) & mask;
+        for (; m_slots[s] >= 0; s = (s + 1) & mask)
+        {
+            const Key &k = m_keys[static_cast<size_t>(m_slots[s])];
+            if (k.a == a && k.b == b)
+                break;
+        }
+        return m_slots[s];
+    }
+
   private:
     struct Key
     {
