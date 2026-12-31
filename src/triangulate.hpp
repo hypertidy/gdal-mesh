@@ -5,6 +5,7 @@
 #define GDAL_MESH_TRIANGULATE_HPP
 
 #include <algorithm>
+#include <map>
 #include <numeric>
 #include <unordered_map>
 
@@ -106,6 +107,51 @@ inline void LabelTriangles(const Pool &pool, FillRule rule, Mesh &mesh)
                            static_cast<int32_t>(k));
         mesh.max_cover = std::max(mesh.max_cover, n);
     }
+}
+
+// Gives the sets of mesh the numbers that they have in a set_features table.
+// False, and mesh stays as it was, unless the table lists the same sets, each
+// once, by number from 0 and then feature.
+inline bool NumberSetsAs(const std::vector<int32_t> &set_id,
+                         const std::vector<int32_t> &set_feature, Mesh &mesh)
+{
+    auto sets = [](const std::vector<int32_t> &id,
+                   const std::vector<int32_t> &feature,
+                   std::vector<std::vector<int32_t>> &out)
+    {
+        for (size_t i = 0; i < id.size(); ++i)
+        {
+            const auto n = static_cast<int32_t>(out.size());
+            if (id[i] == n)
+                out.emplace_back();
+            else if (id[i] != n - 1 || feature[i] <= feature[i - 1])
+                return false;
+            out.back().push_back(feature[i]);
+        }
+        return true;
+    };
+    std::vector<std::vector<int32_t>> to, from;
+    if (set_id.size() != set_feature.size() || !sets(set_id, set_feature, to) ||
+        !sets(mesh.set_id, mesh.set_feature, from) || to.size() != from.size())
+        return false;
+    std::map<std::vector<int32_t>, int32_t> number;
+    for (size_t i = 0; i < to.size(); ++i)
+        if (!number.emplace(std::move(to[i]), static_cast<int32_t>(i)).second)
+            return false;
+    std::vector<int32_t> renumber;
+    for (const auto &s : from)
+    {
+        const auto it = number.find(s);
+        if (it == number.end())
+            return false;
+        renumber.push_back(it->second);
+    }
+    for (int32_t &s : mesh.tri_set)
+        if (s >= 0)
+            s = renumber[static_cast<size_t>(s)];
+    mesh.set_id = set_id;
+    mesh.set_feature = set_feature;
+    return true;
 }
 
 // An input edge on a constraint, from vertex v0 to v1, v0 < v1.

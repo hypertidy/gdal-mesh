@@ -110,8 +110,11 @@ constraint without changing any boundary, but for rounding to doubles.
 
 | column | type | |
 |---|---|---|
-| set_id | int32 | from 0, by first appearance in `triangles` |
+| set_id | int32 | from 0, with none left out |
 | feature | int32 | |
+
+No two sets have the same features. `create` numbers them by first appearance
+in `triangles`, and `refine` keeps those numbers.
 
 `constraints`: one row per triangle edge that lies on an input segment
 
@@ -124,7 +127,7 @@ then segment
 
 | column | type | |
 |---|---|---|
-| edge | int32 | row of `constraints` (not of `edges`) |
+| constraint | int32 | |
 | segment | int32 | |
 | forward | bool | the segment runs from the constraint's v0 to its v1 |
 
@@ -212,6 +215,7 @@ geometry, and drops a layer's metadata when it writes one.
 | `paths.start` | none | a point has no segments, so nothing else leads to its vertex |
 | no `triangles.depth` | required | `set_id` says what is inside |
 | no `constraints.segment`, `count` | optional | they follow from `edge_sources` |
+| `edge_sources.constraint` | `edge` | it is a row of `constraints`; `edge` is a row of `edges`, as in `segments` |
 | `features.layer` | none | several inputs |
 | z at crossings is the mean | interpolated | the segments may not agree; `crossing_z_conflicts` counts them |
 | `m` | an ordinary attribute | OGR geometries carry it |

@@ -89,9 +89,9 @@ vertices, and the sets make a valid coverage.
 
 ## Refine
 
-`refine IN OUT` writes a new mesh with the same features, sets and input
-vertices, and more triangles. The method is Ruppert's Delaunay refinement, from
-the CDT library.
+`refine IN OUT` writes a new mesh with the same features, sets (`set_id`
+included) and input vertices, and more triangles. The method is Ruppert's
+Delaunay refinement, from the CDT library.
 
 - `--min-angle` (default 20 degrees, at most 33, 0 for no limit) and
   `--max-area` (square units of the CRS, no default) apply to the triangles

@@ -553,7 +553,7 @@ bool MeshWriter::WriteTriangles(const Mesh &mesh)
            WriteTable("constraints", {{"v0", c[0]}, {"v1", c[1]}},
                       mesh.Constraints()) &&
            WriteTable("edge_sources",
-                      {{"edge", mesh.src_edge},
+                      {{"constraint", mesh.src_edge},
                        {"segment", mesh.src_segment},
                        {"forward", mesh.src_forward, Column::Bool}},
                       mesh.src_edge.size()) &&
@@ -793,7 +793,7 @@ bool MeshWriter::Finish(const Pool &p, const Mesh *poMesh,
                                  {"triangles", "v2", "vertices"},
                                  {"constraints", "v0", "vertices"},
                                  {"constraints", "v1", "vertices"},
-                                 {"edge_sources", "edge", "constraints"},
+                                 {"edge_sources", "constraint", "constraints"},
                                  {"edge_sources", "segment", "segments"},
                                  {"set_features", "feature", "features"}});
     for (const auto &r : refs)
@@ -898,7 +898,7 @@ std::unique_ptr<GDALDataset> MeshDir::OpenTable(const std::string &osName) const
 bool ReadMeshTables(const MeshDir &dir, MeshTables &out)
 {
     std::vector<std::vector<double>> v;
-    std::vector<std::vector<int64_t>> t, c, e, s, p;
+    std::vector<std::vector<int64_t>> t, c, e, s, p, sf;
     std::vector<const char *> coordinates{"x", "y"};
     auto poPaths = dir.OpenTable("paths");
     {
@@ -912,7 +912,9 @@ bool ReadMeshTables(const MeshDir &dir, MeshTables &out)
     if (!ReadColumns(dir, "vertices", coordinates, v) ||
         !ReadColumns(dir, "triangles", {"v0", "v1", "v2", "set_id"}, t) ||
         !ReadColumns(dir, "constraints", {"v0", "v1"}, c) ||
-        !ReadColumns(dir, "edge_sources", {"edge", "segment", "forward"}, e) ||
+        !ReadColumns(dir, "edge_sources", {"constraint", "segment", "forward"},
+                     e) ||
+        !ReadColumns(dir, "set_features", {"set_id", "feature"}, sf) ||
         !ReadColumns(dir, "segments", {"s0", "s1", "path"}, s) ||
         !ReadColumns(dir, "paths", {"feature", "n", "start"}, p))
         return false;
@@ -975,6 +977,8 @@ bool ReadMeshTables(const MeshDir &dir, MeshTables &out)
     ok = ok && std::is_sorted(mesh.src_edge.begin(), mesh.src_edge.end());
     mesh.src_segment = refer(e[1], s[0].size());
     mesh.src_forward.assign(e[2].begin(), e[2].end());
+    mesh.set_id.assign(sf[0].begin(), sf[0].end());
+    mesh.set_feature.assign(sf[1].begin(), sf[1].end());
     const std::string osRule = dir.manifest.GetString("fill_rule");
     out.rule = osRule == "evenodd"    ? FillRule::EvenOdd
                : osRule == "positive" ? FillRule::Positive

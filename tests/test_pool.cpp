@@ -263,6 +263,7 @@ static void RefineRandom(std::mt19937_64 &random, double maxArea)
         return out;
     };
     CHECK(rings(m) == rings(r.mesh));
+    CHECK(m.set_id == r.mesh.set_id && m.set_feature == r.mesh.set_feature);
 }
 
 static double Area(const Ring &r, const std::vector<double> &x,

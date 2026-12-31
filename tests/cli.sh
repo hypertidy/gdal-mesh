@@ -230,6 +230,17 @@ if [ "$F" = CSV ]; then
     n=$(grep -c input "$W/tri.mesh/vertices.csv")
     head -"$n" "$W/tri.mesh/vertices.csv" > "$W/v1.csv"
     head -"$n" "$W/fine.mesh/vertices.csv" | cmp - "$W/v1.csv" || fail "input vertices changed"
+    head -1 "$W/tri.mesh/edge_sources.csv" | grep -q '^"*constraint' || fail "edge_sources"
+    for m in fine finer; do
+        cmp "$W/tri.mesh/set_features.csv" "$W/$m.mesh/set_features.csv" || fail "sets renumbered"
+    done
+    # Sets may be in any order, but each is listed once.
+    cp -r "$W/tri.mesh" "$W/twice.mesh"
+    echo 6,0 >> "$W/twice.mesh/set_features.csv"
+    if gdal driver mesh info --check "$W/twice.mesh" 2>"$W/twice.err" >/dev/null; then
+        fail "--check passed a set listed twice"
+    fi
+    has "$W/twice.err" 'covering sets are not'
 fi
 # Refusals leave nothing behind.
 if $R "$W/tri.mesh" "$W/x.mesh" --min-angle 0 2>/dev/null; then fail "nothing to refine"; fi

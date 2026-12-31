@@ -179,8 +179,8 @@ class MeshInfoAlgorithm final : public GDALAlgorithm
         std::vector<std::string> roles;
         if (!ReadColumns(dir, "triangles", {"v0", "v1", "v2", "set_id"}, t) ||
             !ReadColumns(dir, "constraints", {"v0", "v1"}, c) ||
-            !ReadColumns(dir, "edge_sources", {"edge", "segment", "forward"},
-                         e) ||
+            !ReadColumns(dir, "edge_sources",
+                         {"constraint", "segment", "forward"}, e) ||
             !ReadColumns(dir, "set_features", {"set_id", "feature"}, sf))
             return false;
         auto poPaths = dir.OpenTable("paths");
@@ -279,8 +279,9 @@ class MeshInfoAlgorithm final : public GDALAlgorithm
         }
         rule(mesh.inconsistent_edges == 0,
              "winding numbers disagree: the noding is broken");
-        rule(mesh.tri_set == narrow(t[3]) && mesh.set_id == narrow(sf[0]) &&
-                 mesh.set_feature == narrow(sf[1]),
+        // Sets may be in any order, as refine keeps the numbers they had.
+        rule(NumberSetsAs(narrow(sf[0]), narrow(sf[1]), mesh) &&
+                 mesh.tri_set == narrow(t[3]),
              "the covering sets are not those the edge sources give");
         return true;
     }

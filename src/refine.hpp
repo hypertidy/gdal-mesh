@@ -49,7 +49,7 @@ inline std::pair<double, int> SmallestAngle(const double (&x)[3],
 
 // Refines the covered triangles of a mesh. x and y have all its vertices, and
 // pool the segments that its edge_sources refer to. Input vertices do not
-// move, and constraints are only cut. z is empty, or has a value or NaN for
+// move, constraints are only cut, and sets keep their numbers. z is empty, or has a value or NaN for
 // each vertex; those added get theirs from the edge or triangle of the input
 // mesh that they are on. Throws std::exception.
 inline Refined Refine(const Pool &pool, const std::vector<double> &x,
@@ -289,6 +289,10 @@ inline Refined Refine(const Pool &pool, const std::vector<double> &x,
         }
     }
     LabelTriangles(pool, rule, mesh);
+    // Labels of a mesh that is inconsistent may change, so those are let be.
+    if (!NumberSetsAs(in.set_id, in.set_feature, mesh) &&
+        mesh.inconsistent_edges == 0)
+        throw std::runtime_error("the covering sets are not those of the input");
 
     // What is left.
     auto isFixed = [&fixed](int32_t a, int32_t b)
